@@ -2,6 +2,8 @@
 
 El resultado final de auto.9 y la fase siguiente están en [Recuperación, plazos, mandos y grabación](XHOME-51-RECUPERACION.md), con la matriz de ensayos, la activación y las pruebas de host.
 
+Las mediciones en la consola de auto.10 y auto.11 se recogen en [Resultados físicos de greenvita-51](RESULTADOS-XHOME-51.md).
+
 ## Objetivo y criterios de decisión
 
 Fable 5.2 y GPT-6.3 Astra coincidieron en separar el arranque, el transporte, el decodificador y la escritura de archivos. El criterio de jugabilidad es poder mover al personaje sin cortes largos ni retraso acumulado. En cada prueba se mantienen la resolución, la escena, la red y el límite de video. Cambiar de red requiere una nueva referencia.
