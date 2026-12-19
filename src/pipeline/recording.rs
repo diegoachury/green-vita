@@ -20,6 +20,7 @@ const ARMED: u8 = 1;
 const WRITING: u8 = 2;
 const SAVING: u8 = 3;
 const SAVED: u8 = 4;
+const PAUSED: u8 = 6;
 const FAILED: u8 = 5;
 const STORAGE_LOW: u8 = 1;
 const STORAGE_QUERY: u8 = 2;
@@ -79,6 +80,7 @@ enum Track {
     Audio,
 }
 struct Packet {
+    resume: bool,
     track: Track,
     ts: u32,
     at: Instant,
@@ -87,6 +89,7 @@ struct Packet {
 #[derive(Default)]
 struct Shared {
     failure: AtomicU8,
+    status: Mutex<String>,
     state: AtomicU8,
     queued: AtomicUsize,
     request_idr: AtomicBool,
@@ -109,6 +112,7 @@ impl Feed {
             self.0.queued.fetch_add(size, Relaxed);
             if tx
                 .try_send(Packet {
+                    resume: self.0.state.load(Acquire) == ARMED,
                     track,
                     ts,
                     at: Instant::now(),
@@ -192,11 +196,18 @@ pub(crate) struct Recording {
     writer: Option<JoinHandle<()>>,
 }
 impl Recording {
+    pub(crate) fn update_status(&self, status: &str) {
+        if let Ok(mut current) = self.feed.0.status.try_lock() {
+            current.clear();
+            current.push_str(status);
+        }
+    }
     pub(crate) fn active(&self) -> bool {
-        matches!(self.feed.0.state.load(Acquire), ARMED | WRITING)
+        matches!(self.feed.0.state.load(Acquire), ARMED | WRITING | PAUSED)
     }
     pub(crate) fn badge(&self) -> &'static str {
         match self.feed.0.state.load(Acquire) {
+            PAUSED => "PAUSE",
             ARMED => "REC ...",
             WRITING => "REC",
             SAVING => "SAVE ...",
@@ -213,11 +224,25 @@ impl Recording {
     }
     pub(crate) fn label(&self) -> &'static str {
         match self.feed.0.state.load(Acquire) {
-            ARMED | WRITING => "paused-record-stop",
+            ARMED | WRITING | PAUSED => "paused-record-stop",
             SAVING => "paused-record-saving",
             SAVED => "paused-record-saved",
             FAILED => "paused-record-error",
             _ => "paused-record",
+        }
+    }
+    pub(crate) fn pause(&self) {
+        let shared = &self.feed.0;
+        if shared
+            .state
+            .compare_exchange(WRITING, PAUSED, AcqRel, Acquire)
+            .is_err()
+            && shared.state.load(Acquire) == PAUSED
+        {
+            shared.request_idr.store(true, Release);
+            let _ = shared
+                .state
+                .compare_exchange(PAUSED, ARMED, AcqRel, Acquire);
         }
     }
     pub(crate) fn toggle(&mut self) {
@@ -331,14 +356,18 @@ fn check_space(shared: &Shared) -> io::Result<()> {
     require_space(shared, Some(u64::MAX))
 }
 
-fn output(dir: &Path) -> io::Result<File> {
+pub(crate) fn picture_file() -> io::Result<File> {
+    check_space(&Shared::default())?;
+    output(Path::new(DIRECTORY), "png")
+}
+fn output(dir: &Path, ext: &str) -> io::Result<File> {
     fs::create_dir_all(dir)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
     for n in 0..100 {
-        let path = dir.join(format!("GreenVita-{stamp}-{n:02}.mkv"));
+        let path = dir.join(format!("GreenVita-{stamp}-{n:02}.{ext}"));
         match OpenOptions::new().write(true).create_new(true).open(path) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             other => return other,
@@ -362,6 +391,9 @@ impl Clock {
             rate,
         }
     }
+    fn current(&self) -> u64 {
+        self.offset + self.ticks * 1000 / self.rate
+    }
     fn ms(&mut self, ts: u32) -> Option<u64> {
         let step = ts.wrapping_sub(self.last);
         if step > i32::MAX as u32 {
@@ -380,10 +412,11 @@ struct Part {
     video: Clock,
     audio: Option<Clock>,
     size: u64,
+    next_subtitle_ms: u64,
 }
 impl Part {
     fn new(dir: &Path, h: Headers, at: Instant, ts: u32) -> io::Result<Self> {
-        let out = BufWriter::with_capacity(64 * 1024, output(dir)?);
+        let out = BufWriter::with_capacity(64 * 1024, output(dir, "mkv")?);
         Ok(Self {
             mux: Mkv::new(out, h.size.0, h.size.1, &h.sps, &h.pps)?,
             headers: h,
@@ -391,6 +424,7 @@ impl Part {
             video: Clock::new(ts, 0, 90_000),
             audio: None,
             size: 0,
+            next_subtitle_ms: 0,
         })
     }
     fn finish(self) -> io::Result<()> {
@@ -407,7 +441,14 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
     check_space(shared)?;
     let mut part: Option<Part> = None;
     let mut next_check = Instant::now() + Duration::from_secs(2);
-    while let Ok(p) = rx.recv_timeout(Duration::from_secs(12)) {
+    loop {
+        let p = match rx.recv_timeout(Duration::from_secs(12)) {
+            Ok(p) => p,
+            Err(mpsc::RecvTimeoutError::Timeout) if shared.state.load(Acquire) == PAUSED => {
+                continue;
+            }
+            Err(_) => break,
+        };
         shared.queued.fetch_sub(p.bytes.len(), Relaxed);
         if Instant::now() >= next_check {
             check_space(shared)?;
@@ -422,6 +463,15 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
             }
             if part.is_none() {
                 part = Some(Part::new(dir, h.clone(), p.at, p.ts)?);
+            } else if p.resume {
+                // A resumed recording starts at an independent picture. Remove
+                // the paused time from both tracks, preserving packet order.
+                let f = part.as_mut().unwrap();
+                let next =
+                    (f.video.current() + 17).max(f.audio.as_ref().map_or(0, |c| c.current() + 20));
+                f.video = Clock::new(p.ts, next, 90000);
+                f.at = p.at;
+                f.audio = None;
             }
         }
         let Some(f) = part.as_mut() else { continue };
@@ -436,13 +486,25 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
             Track::Video(h) => {
                 if let Some(ms) = f.video.ms(p.ts) {
                     f.mux.video(ms, h.is_some(), &p.bytes)?;
+                    if ms >= f.next_subtitle_ms {
+                        use crate::pipeline::dashboard::{device, values};
+                        let status = shared.status.lock().unwrap().clone();
+                        let row = values(&status, device());
+                        let grid = ms / 1000 * 1000;
+                        if let Err(e) = f.mux.indicators(grid, 1000, &row.subtitle()) {
+                            if e.kind() != io::ErrorKind::InvalidInput {
+                                return Err(e);
+                            }
+                        }
+                        f.next_subtitle_ms = grid + 1000;
+                    }
                 }
             }
             Track::Audio => {
                 let clock = f.audio.get_or_insert_with(|| {
                     Clock::new(
                         p.ts,
-                        p.at.saturating_duration_since(f.at).as_millis() as u64,
+                        f.video.offset + p.at.saturating_duration_since(f.at).as_millis() as u64,
                         48_000,
                     )
                 });
@@ -498,6 +560,27 @@ mod tests {
         assert_eq!(clock.ms(0), Some(15));
         assert_eq!(clock.ms(u32::MAX), None);
         assert_eq!(clock.ms(900), Some(25));
+    }
+    #[test]
+    fn pause_keeps_one_file_and_rearms_at_an_idr() {
+        let (rec, mut tap) = pair();
+        let (tx, rx) = mpsc::sync_channel(8);
+        *rec.feed.0.tx.lock().unwrap() = Some(tx);
+        rec.feed.0.state.store(ARMED, Release);
+        tap.video(1, true, None, IDR);
+        assert!(rx.try_recv().unwrap().resume);
+        rec.pause();
+        assert_eq!(rec.badge(), "PAUSE");
+        tap.video(2, true, None, IDR);
+        rec.feed.audio(3, &[1]);
+        assert!(rx.try_recv().is_err());
+        rec.pause();
+        assert!(tap.video(4, false, None, P));
+        tap.video(5, true, None, IDR);
+        let key = rx.try_recv().unwrap();
+        assert!(key.resume);
+        assert_eq!(key.ts, 5);
+        assert_eq!(rec.badge(), "REC");
     }
     #[test]
     fn keyframe_and_recovery() {

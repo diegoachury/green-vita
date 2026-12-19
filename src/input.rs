@@ -254,7 +254,7 @@ fn axis_to_f32(raw: i16) -> f32 {
 
 /// The front touchscreen's own SDL touch device id (registered second on the Vita's touch
 /// backend, `SDL_vitatouch.c`: `SDL_AddTouch(1, ..., "Front")`, `SDL_AddTouch(2, ..., "Back")`).
-const FRONT_TOUCH_DEVICE_ID: i64 = 1;
+pub(crate) const FRONT_TOUCH_DEVICE_ID: i64 = 1;
 const REAR_TOUCH_DEVICE_ID: i64 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

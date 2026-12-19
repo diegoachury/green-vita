@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use crate::App;
 use crate::settings::StreamDebugMode;
+use crate::streaming::video::bar::Bar;
 use crate::streaming::video::hud_overlay::{self, GlyphCache, OverlayText};
 use crate::streaming::video::{HW_OUTPUT_HEIGHT, HW_OUTPUT_WIDTH};
 
@@ -24,7 +25,12 @@ use crate::streaming::video::{HW_OUTPUT_HEIGHT, HW_OUTPUT_WIDTH};
 const REFRESH: Duration = Duration::from_millis(250);
 
 enum HudRequest {
-    Show { status: String, mode: StreamDebugMode, ppp: f32, badge: &'static str },
+    Show {
+        status: String,
+        mode: StreamDebugMode,
+        ppp: f32,
+        bar: Bar,
+    },
     Clear,
 }
 
@@ -32,7 +38,8 @@ enum HudRequest {
 pub(super) struct HudDriver {
     worker: Option<Sender<HudRequest>>,
     last_status: String,
-    last_badge: &'static str,
+    last_bar: Option<Bar>,
+    last_hidden: bool,
     last_mode: Option<StreamDebugMode>,
     last_check: Option<Instant>,
     showing: bool,
@@ -52,22 +59,49 @@ impl HudDriver {
             }
             return;
         }
-        if self.showing && self.last_check.is_some_and(|t| t.elapsed() < REFRESH) {
+        let Some(stream) = app.state.streaming() else {
+            return;
+        };
+        let hidden = stream.bar_hidden && !stream.recording.active();
+        if self.showing
+            && hidden == self.last_hidden
+            && self.last_check.is_some_and(|t| t.elapsed() < REFRESH)
+        {
             return;
         }
         self.last_check = Some(Instant::now());
-        let status = app.state.streaming().map(|s| s.status.as_str()).unwrap_or("");
+        let status = app
+            .state
+            .streaming()
+            .map(|s| s.status.as_str())
+            .unwrap_or("");
         let mode = app.settings.stream_debug_mode;
-        let badge = app.state.streaming().map_or("", |s| s.recording.badge());
-        if self.showing && self.last_mode == Some(mode) && self.last_status == status && self.last_badge == badge {
+        let bar = Bar::new(
+            status,
+            mode != StreamDebugMode::Off,
+            stream.recording.badge(),
+            stream.direct_video_output().shot.state(),
+            hidden,
+        );
+        self.last_hidden = hidden;
+        if self.showing
+            && self.last_mode == Some(mode)
+            && self.last_status == status
+            && self.last_bar.as_ref() == Some(&bar)
+        {
             return;
         }
         self.last_status.clear();
         self.last_status.push_str(status);
-        self.last_badge = badge;
+        self.last_bar = Some(bar.clone());
         self.last_mode = Some(mode);
         self.showing = true;
-        self.send(HudRequest::Show { status: status.to_owned(), mode, ppp, badge });
+        self.send(HudRequest::Show {
+            status: status.to_owned(),
+            mode,
+            ppp,
+            bar,
+        });
     }
 
     fn send(&mut self, request: HudRequest) {
@@ -142,7 +176,7 @@ fn demote_worker_thread(_ui_priority: i32) {}
 
 fn run_worker(rx: Receiver<HudRequest>) {
     let mut cache = GlyphCache::default();
-    let mut last_texts: Option<Vec<OverlayText>> = None;
+    let mut last_texts: Option<(Vec<OverlayText>, Bar)> = None;
     while let Ok(mut request) = rx.recv() {
         // Coalesce: only the newest request matters (and a Clear queued
         // behind a Show must win).
@@ -154,26 +188,34 @@ fn run_worker(rx: Receiver<HudRequest>) {
                 hud_overlay::publish(None);
                 last_texts = None;
             }
-            HudRequest::Show { status, mode, ppp, badge } => {
+            HudRequest::Show {
+                status,
+                mode,
+                ppp,
+                bar,
+            } => {
                 let started = Instant::now();
-                let mut texts = crate::app::ui::screens::streaming::hud_overlay_texts(&status, mode, ppp);
-                if !badge.is_empty() {
-                    texts.push(OverlayText {
-                        x: 16.0, y: HW_OUTPUT_HEIGHT as f32 - 36.0, size_px: 20.0,
-                        align_right: false, color: hud_overlay::rgb(255, 78, 90),
-                        text: badge.into(),
-                    });
-                }
-                if last_texts.as_ref() == Some(&texts) {
+                let details = if bar.hidden {
+                    StreamDebugMode::Off
+                } else {
+                    mode
+                };
+                let texts =
+                    crate::app::ui::screens::streaming::hud_overlay_texts(&status, details, ppp);
+                if last_texts
+                    .as_ref()
+                    .is_some_and(|(t, b)| *t == texts && *b == bar)
+                {
                     continue;
                 }
-                let image =
+                let mut image =
                     hud_overlay::rasterize(&texts, &mut cache, HW_OUTPUT_WIDTH, HW_OUTPUT_HEIGHT);
+                image.append_bar(&bar.paint(&mut cache));
                 hud_overlay::publish((image.pixel_count() > 0).then(|| Arc::new(image)));
                 crate::streaming::video::metrics::METRICS
                     .hud_build_max_us
                     .fetch_max(started.elapsed().as_micros() as u64, Ordering::Relaxed);
-                last_texts = Some(texts);
+                last_texts = Some((texts, bar));
             }
         }
     }

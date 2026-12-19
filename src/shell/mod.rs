@@ -76,6 +76,7 @@ pub async fn run(mut app: App) -> Result<()> {
     let mut pointer_pos = egui::Pos2::ZERO;
     // Quick-menu combo fired (on any input sample); the main loop sends the
     // all-released frame and opens the menu.
+    let mut bar_finger:Option<i64>=None;
     let mut menu_combo_pending = false;
     let mut rear_touch_buttons = RearTouchButtons::default();
     let mut held_direction: Option<InputCommand> = None;
@@ -125,6 +126,37 @@ pub async fn run(mut app: App) -> Result<()> {
                 && let Some(stream) = app.state.streaming()
             {
                 stream.recording.stop();
+            }
+            // Consume the entire touch before the auxiliary zones and Xbox pointer path.
+            match event {
+                Event::FingerDown {touch_id,finger_id,x,y,..}
+                    if touch_id==crate::input::FRONT_TOUCH_DEVICE_ID && bar_finger.is_none()=>{
+                    use crate::pipeline::dashboard::{Action,hit};
+                    let enabled=app.settings.stream_debug_mode!=crate::settings::StreamDebugMode::Off;
+                    if let AppState::Streaming(stream)=&mut app.state
+                        && !stream.paused && (enabled || (!stream.recording.badge().is_empty() && x * 960.0 < 906.0))
+                        && let Some(action)=hit(x,y,stream.bar_hidden,stream.recording.active())
+                    {
+                        bar_finger=Some(finger_id);
+                        match action {
+                            Action::Record=>{stream.bar_hidden=false;stream.recording.toggle();}
+                            Action::Pause=>stream.recording.pause(),
+                            Action::Camera=>{
+                                stream.bar_hidden=false;
+                                stream.direct_video_output().shot.request(crate::streaming::video::bar::Bar::new(
+                                    &stream.status,enabled,stream.recording.badge(),0,false));
+                            }
+                            Action::Fold=>if stream.direct_video_output().shot.state()!=1 {stream.bar_hidden=!stream.bar_hidden;},
+                            Action::Locked=>{},
+                        }
+                        continue;
+                    }
+                }
+                Event::FingerMotion {touch_id,finger_id,..} if touch_id==crate::input::FRONT_TOUCH_DEVICE_ID
+                    && bar_finger==Some(finger_id)=>continue,
+                Event::FingerUp {touch_id,finger_id,..} if touch_id==crate::input::FRONT_TOUCH_DEVICE_ID
+                    && bar_finger==Some(finger_id)=>{bar_finger=None;continue;}
+                _=>{}
             }
             rear_touch_buttons.handle_event(&event);
             let ime_owned_event = vita_ime_target.is_some();

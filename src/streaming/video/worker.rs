@@ -694,6 +694,12 @@ fn decode_queued_access_unit(
     match decode_result {
         Ok(Ok(status @ DecodeStatus::Picture)) => {
             report.status = Some(status);
+            if !retire && direct_output.shot.state()==1 {
+                let t=direct_target.target;
+                // SAFETY: the successful decoder call populated this guard's pitched
+                // RGBA target. Neither draw path has released or overlaid it yet.
+                unsafe { direct_output.shot.capture(t.ptr,t.pitch,direct_output.width,direct_output.height); }
+            }
             if retire {
                 // Stage 3: the picture is stale (a newer access unit was
                 // queued behind it). It is retired before display — the

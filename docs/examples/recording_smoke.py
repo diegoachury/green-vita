@@ -72,7 +72,9 @@ def check(d):
     ffmpeg("-i", result, "-f", "null", "-")
     meta = json.loads(run("ffprobe", "-v", "error", "-count_packets", "-show_streams",
                           "-of", "json", result))["streams"]
-    assert [s["codec_name"] for s in meta] == ["h264", "opus"]
+    assert [s["codec_name"] for s in meta] == ["h264", "opus", "ass"]
+    assert int(meta[2]["nb_read_packets"]) == 2
+    assert b"FPS" in ffmpeg("-i", result, "-map", "0:s", "-f", "srt", "-")
     assert (meta[0]["width"], meta[0]["height"]) == (1280, 720)
     assert int(meta[0]["nb_read_packets"]) == 120
     assert int(meta[1]["nb_read_packets"]) == len(packets)

@@ -1,5 +1,5 @@
 //! Matroska writer for recording a stream as received: H.264 + stereo Opus,
-//! nothing re-encoded.
+//! nothing re-encoded, plus a subtitle track with the live indicators.
 //!
 //! It only appends. The segment and its clusters have an unknown size and
 //! there is no duration or index, so a file cut short by a crash plays up to
@@ -9,7 +9,7 @@
 //! - Each accepted frame is one `write_all` and nothing is held back; wrap
 //!   the writer in a `BufWriter` to group them. The only buffer is reused and
 //!   grows to the largest frame (`MAX_FRAME`).
-//! - Times are milliseconds from any origin shared by both tracks. Audio and
+//! - Times are milliseconds from any origin shared by all tracks. Audio and
 //!   video may arrive slightly out of order with each other; within one track
 //!   the caller should keep them increasing.
 //! - Video before the first keyframe cannot be decoded and is skipped. Audio
@@ -27,6 +27,9 @@ const UNKNOWN_SIZE: [u8; 8] = [0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
 
 const VIDEO: u8 = 1;
 const AUDIO: u8 = 2;
+const INDICATORS: u8 = 3;
+/// The longest line that fits the width in `ass_header`'s font size.
+const MAX_INDICATORS: usize = 105;
 
 const EBML: u32 = 0x1A45_DFA3;
 const EBML_VERSION: u32 = 0x4286;
@@ -46,6 +49,7 @@ const TRACK_ENTRY: u32 = 0xAE;
 const TRACK_NUMBER: u32 = 0xD7;
 const TRACK_UID: u32 = 0x73C5;
 const TRACK_TYPE: u32 = 0x83;
+const FLAG_DEFAULT: u32 = 0x88;
 const FLAG_LACING: u32 = 0x9C;
 const LANGUAGE: u32 = 0x22B59C;
 const CODEC_ID: u32 = 0x86;
@@ -60,12 +64,16 @@ const CHANNELS: u32 = 0x9F;
 const CLUSTER: u32 = 0x1F43_B675;
 const CLUSTER_TIMESTAMP: u32 = 0xE7;
 const SIMPLE_BLOCK: u32 = 0xA3;
+const BLOCK_GROUP: u32 = 0xA0;
+const BLOCK: u32 = 0xA1;
+const BLOCK_DURATION: u32 = 0x9B;
 
 pub struct Mkv<W: Write> {
     writer: W,
     scratch: Vec<u8>,
     cluster_ms: Option<u64>,
     video_started: bool,
+    indicators_written: u64,
     failed: bool,
 }
 
@@ -81,6 +89,7 @@ impl<W: Write> Mkv<W> {
             scratch: Vec::new(),
             cluster_ms: None,
             video_started: false,
+            indicators_written: 0,
             failed: false,
         };
         write_header(&mut mkv.scratch, width, height, &avcc);
@@ -99,7 +108,7 @@ impl<W: Write> Mkv<W> {
         if !key && !self.video_started {
             return Ok(());
         }
-        self.block(VIDEO, ms, key, |out| append_length_prefixed(out, annex_b, start))?;
+        self.block(VIDEO, ms, key, None, |out| append_length_prefixed(out, annex_b, start))?;
         self.video_started = true;
         Ok(())
     }
@@ -110,10 +119,34 @@ impl<W: Write> Mkv<W> {
             return Err(invalid("empty Opus packet"));
         }
         check_size(opus)?;
-        self.block(AUDIO, ms, true, |out| {
+        self.block(AUDIO, ms, true, None, |out| {
             out.extend_from_slice(opus);
             Ok(())
         })
+    }
+
+    /// One line of indicators, shown from `ms` for `duration_ms`: printable
+    /// ASCII without `{`, `}` or `\`, which ASS reads as commands. A line that
+    /// is still on screen when the next one starts pushes it to a second row.
+    pub fn indicators(&mut self, ms: u64, duration_ms: u64, text: &str) -> Result<()> {
+        if duration_ms == 0 {
+            return Err(invalid("indicators without duration"));
+        }
+        if text.is_empty() || text.len() > MAX_INDICATORS {
+            return Err(invalid("indicators are empty or too long"));
+        }
+        if !text.bytes().all(|b| matches!(b, b' '..=b'~') && !matches!(b, b'{' | b'}' | b'\\')) {
+            return Err(invalid("indicators need plain ASCII text"));
+        }
+        // ReadOrder, Layer, Style, Name, three margins, Effect, Text. Players
+        // drop lines whose ReadOrder they have already seen.
+        let order = self.indicators_written;
+        self.block(INDICATORS, ms, true, Some(duration_ms), |out| {
+            out.extend_from_slice(format!("{order},0,Default,,0,0,0,,{text}").as_bytes());
+            Ok(())
+        })?;
+        self.indicators_written += 1;
+        Ok(())
     }
 
     /// Flushes and returns the writer; the file is already complete.
@@ -127,6 +160,7 @@ impl<W: Write> Mkv<W> {
         track: u8,
         ms: u64,
         key: bool,
+        duration_ms: Option<u64>,
         payload: impl FnOnce(&mut Vec<u8>) -> Result<()>,
     ) -> Result<()> {
         // A block stores a signed 16-bit offset from its cluster, so audio
@@ -144,16 +178,21 @@ impl<W: Write> Mkv<W> {
             self.scratch.extend_from_slice(&UNKNOWN_SIZE);
             put_uint(&mut self.scratch, CLUSTER_TIMESTAMP, ms);
         }
-        put_id(&mut self.scratch, SIMPLE_BLOCK);
-        let size_at = self.scratch.len();
-        self.scratch.extend_from_slice(&[0; 4]);
+        // Only a block inside a group can state its duration.
+        let group = duration_ms.map(|_| open_element(&mut self.scratch, BLOCK_GROUP));
+        let id = if group.is_some() { BLOCK } else { SIMPLE_BLOCK };
+        let block = open_element(&mut self.scratch, id);
         self.scratch.push(0x80 | track);
         self.scratch.extend_from_slice(&offset.unwrap_or(0).to_be_bytes());
-        self.scratch.push(if key { 0x80 } else { 0 });
+        // The flag exists only in a SimpleBlock; a group without references
+        // to other blocks is a keyframe already.
+        self.scratch.push(if key && group.is_none() { 0x80 } else { 0 });
         payload(&mut self.scratch)?;
-        // Four-byte size; MAX_FRAME keeps it far below the 2^28 limit.
-        let size = (self.scratch.len() - size_at - 4) as u32 | 0x1000_0000;
-        self.scratch[size_at..size_at + 4].copy_from_slice(&size.to_be_bytes());
+        close_element(&mut self.scratch, block);
+        if let (Some(group), Some(duration)) = (group, duration_ms) {
+            put_uint(&mut self.scratch, BLOCK_DURATION, duration);
+            close_element(&mut self.scratch, group);
+        }
 
         self.emit()?;
         if offset.is_none() {
@@ -251,6 +290,33 @@ fn opus_head() -> [u8; 19] {
     head
 }
 
+/// Script header: one bold monospaced line, light on a translucent dark box,
+/// centred at the top. Courier New is on Windows and macOS and has a metric
+/// equivalent on most Linux systems; its characters are 0.53 of the font size
+/// wide, so `MAX_INDICATORS` of them take 95 % of the width.
+fn ass_header(width: u32, height: u32) -> String {
+    let size = (u64::from(width) * 17 / 1000).max(1);
+    let margin = height / 90;
+    format!(
+        "[Script Info]\r\n\
+         ScriptType: v4.00+\r\n\
+         PlayResX: {width}\r\n\
+         PlayResY: {height}\r\n\
+         WrapStyle: 2\r\n\
+         ScaledBorderAndShadow: yes\r\n\
+         \r\n\
+         [V4+ Styles]\r\n\
+         Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, \
+         BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, \
+         BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\r\n\
+         Style: Default,Courier New,{size},&H00F0F0F0,&H00F0F0F0,&H50000000,\
+         &H50000000,-1,0,0,0,100,100,0,0,3,4,0,8,0,0,{margin},1\r\n\
+         \r\n\
+         [Events]\r\n\
+         Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n"
+    )
+}
+
 fn write_header(out: &mut Vec<u8>, width: u32, height: u32, avcc: &[u8]) {
     put_master(out, EBML, |out| {
         put_uint(out, EBML_VERSION, 1);
@@ -284,6 +350,10 @@ fn write_header(out: &mut Vec<u8>, width: u32, height: u32, avcc: &[u8]) {
                 put_uint(out, CHANNELS, 2);
             });
         });
+        put_master(out, TRACK_ENTRY, |out| {
+            put_track(out, INDICATORS, 17, b"S_TEXT/ASS", ass_header(width, height).as_bytes());
+            put_uint(out, FLAG_DEFAULT, 1);
+        });
     });
 }
 
@@ -300,6 +370,20 @@ fn put_track(out: &mut Vec<u8>, number: u8, kind: u64, codec: &[u8], private: &[
 /// IDs already contain their length marker: write them without leading zeros.
 fn put_id(out: &mut Vec<u8>, id: u32) {
     out.extend_from_slice(&id.to_be_bytes()[id.leading_zeros() as usize / 8..]);
+}
+
+/// Starts an element whose size `close_element` fills in. Returns where its
+/// content begins.
+fn open_element(out: &mut Vec<u8>, id: u32) -> usize {
+    put_id(out, id);
+    out.extend_from_slice(&[0; 4]);
+    out.len()
+}
+
+fn close_element(out: &mut [u8], content: usize) {
+    // Four-byte size; MAX_FRAME keeps it far below the 2^28 limit.
+    let size = (out.len() - content) as u32 | 0x1000_0000;
+    out[content - 4..content].copy_from_slice(&size.to_be_bytes());
 }
 
 fn put_bytes(out: &mut Vec<u8>, id: u32, data: &[u8]) {
@@ -340,6 +424,7 @@ mod tests {
         ms: i128,
         key: bool,
         data: Vec<u8>,
+        duration: Option<u64>,
     }
 
     #[derive(Debug, Default)]
@@ -372,20 +457,22 @@ mod tests {
                 assert!([SEGMENT, CLUSTER].contains(&id));
                 continue;
             }
-            if [EBML, INFO, TRACKS, TRACK_ENTRY, VIDEO_SETTINGS, AUDIO_SETTINGS].contains(&id) {
+            if [EBML, INFO, TRACKS, TRACK_ENTRY, VIDEO_SETTINGS, AUDIO_SETTINGS, BLOCK_GROUP].contains(&id) {
                 continue; // children follow
             }
             let Some(body) = data.get(..size as usize) else { return parsed };
             data = &data[size as usize..];
             match id {
                 CLUSTER_TIMESTAMP => parsed.clusters.push(number(body)),
-                SIMPLE_BLOCK => parsed.blocks.push(Block {
+                SIMPLE_BLOCK | BLOCK => parsed.blocks.push(Block {
                     track: body[0] & 0x7F,
                     ms: i128::from(*parsed.clusters.last().unwrap())
                         + i128::from(i16::from_be_bytes([body[1], body[2]])),
                     key: body[3] & 0x80 != 0,
                     data: body[4..].to_vec(),
+                    duration: None,
                 }),
+                BLOCK_DURATION => parsed.blocks.last_mut().unwrap().duration = Some(number(body)),
                 _ => parsed.leaves.push((id, body.to_vec())),
             }
         }
@@ -400,12 +487,12 @@ mod tests {
     }
 
     #[test]
-    fn header_describes_both_tracks() {
+    fn header_describes_every_track() {
         let parsed = parse(&open().finish().unwrap());
         let all = |id| parsed.leaves.iter().filter(|l| l.0 == id).map(|l| l.1.as_slice()).collect::<Vec<_>>();
         assert_eq!(all(DOC_TYPE), [b"matroska"]);
         assert_eq!(all(TIMESTAMP_SCALE).into_iter().map(number).collect::<Vec<_>>(), [1_000_000]);
-        assert_eq!(all(CODEC_ID), [&b"V_MPEG4/ISO/AVC"[..], b"A_OPUS"]);
+        assert_eq!(all(CODEC_ID), [&b"V_MPEG4/ISO/AVC"[..], b"A_OPUS", b"S_TEXT/ASS"]);
         assert_eq!((number(all(PIXEL_WIDTH)[0]), number(all(PIXEL_HEIGHT)[0])), (1280, 720));
         let avcc = [
             1, 100, 0, 31, 0xFF, 0xE1, 0, 5, 0x67, 100, 0, 31, 0xAC, // SPS
@@ -413,7 +500,9 @@ mod tests {
             0xFD, 0xF8, 0xF8, 0, // High profile
         ];
         let opus = [b'O', b'p', b'u', b's', b'H', b'e', b'a', b'd', 1, 2, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 0];
-        assert_eq!(all(CODEC_PRIVATE), [&avcc[..], &opus[..]]);
+        assert_eq!(all(CODEC_PRIVATE), [&avcc[..], &opus[..], ass_header(1280, 720).as_bytes()]);
+        assert_eq!(all(TRACK_TYPE), [[1], [2], [17]]);
+        assert_eq!(all(FLAG_DEFAULT), [[1]]);
         assert_eq!(f64::from_be_bytes(all(SAMPLING_FREQUENCY)[0].try_into().unwrap()), 48_000.0);
         assert!(parsed.blocks.is_empty());
     }
@@ -437,7 +526,7 @@ mod tests {
         mkv.video(0, true, &unit).unwrap();
         let parsed = parse(&mkv.finish().unwrap());
         let expected = [0, 0, 0, 2, 0x67, 5, 0, 0, 0, 2, 0x68, 6, 0, 0, 0, 6, 0x65, 0, 0, 3, 1, 7];
-        assert_eq!(parsed.blocks, [Block { track: VIDEO, ms: 0, key: true, data: expected.to_vec() }]);
+        assert_eq!(parsed.blocks, [Block { track: VIDEO, ms: 0, key: true, data: expected.to_vec(), duration: None }]);
     }
 
     #[test]
@@ -560,13 +649,82 @@ mod tests {
             mkv.audio((i * 17).saturating_sub(8), &[i as u8; 5]).unwrap();
             ends.push(mkv.writer.len());
         }
+        mkv.indicators(0, 1_000, "REC").unwrap();
+        // Its text comes first: only the duration is lost in the last bytes.
+        ends.push(mkv.writer.len() - 4);
         let file = mkv.finish().unwrap();
-        let whole = parse(&file).blocks;
-        assert_eq!(whole.len(), 80);
+        let mut whole = parse(&file).blocks;
+        assert_eq!(whole.len(), 81);
+        assert_eq!(whole[80].duration.take(), Some(1_000));
         for cut in 0..=file.len() {
             let complete = ends.iter().filter(|end| **end <= cut).count();
-            assert_eq!(parse(&file[..cut]).blocks, whole[..complete], "cut at {cut}");
+            let mut blocks = parse(&file[..cut]).blocks;
+            if cut == file.len() {
+                blocks[80].duration = None;
+            }
+            assert_eq!(blocks, whole[..complete], "cut at {cut}");
         }
+    }
+
+    #[test]
+    fn ass_header_has_one_value_per_field() {
+        let header = ass_header(1280, 720);
+        assert!(header.contains("PlayResX: 1280\r\nPlayResY: 720\r\n"));
+        let line = |start: &str| header.lines().find_map(|l| l.strip_prefix(start)).unwrap();
+        let fields: Vec<_> = line("Format: Name").split(',').collect();
+        let values: Vec<_> = line("Style: ").split(',').collect();
+        assert_eq!(fields.len(), values.len());
+        let value = |name: &str| values[fields.iter().position(|f| f.trim() == name).unwrap()];
+        assert_eq!((value("Alignment"), value("BorderStyle"), value("Encoding")), ("8", "3", "1"));
+        for (width, height) in [(1280, 720), (960, 544), (640, 360), (1, 1)] {
+            let size = u64::from(width) * 17 / 1000;
+            assert!(MAX_INDICATORS as u64 * size * 53 <= u64::from(width) * 97);
+            assert!(ass_header(width, height).lines().all(|l| !l.starts_with(' ')));
+        }
+    }
+
+    #[test]
+    fn indicators_carry_their_time_and_duration() {
+        const LINE: &str = "59.9 FPS  1280x720  UP 30 kbps  DOWN 5.05 Mbps  WIFI 87%  BAT 92%  REC";
+        let mut mkv = open();
+        mkv.video(0, true, IDR).unwrap();
+        mkv.indicators(0, 1_000, LINE).unwrap();
+        mkv.video(1_016, true, IDR).unwrap();
+        mkv.indicators(1_000, 999, LINE).unwrap(); // older than its cluster
+        mkv.audio(1_020, &[1]).unwrap();
+        mkv.indicators(9_000, 70_000, "x").unwrap(); // opens a cluster
+        let parsed = parse(&mkv.finish().unwrap());
+        assert_eq!(parsed.clusters, [0, 1_016, 9_000]);
+        let lines: Vec<_> = parsed
+            .blocks
+            .iter()
+            .filter(|b| b.track == INDICATORS)
+            .map(|b| (b.ms, b.duration.unwrap(), String::from_utf8(b.data.clone()).unwrap()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (0, 1_000, format!("0,0,Default,,0,0,0,,{LINE}")),
+                (1_000, 999, format!("1,0,Default,,0,0,0,,{LINE}")),
+                (9_000, 70_000, "2,0,Default,,0,0,0,,x".to_owned()),
+            ]
+        );
+        assert!(parsed.blocks.iter().filter(|b| b.track != INDICATORS).all(|b| b.duration.is_none() && b.key));
+    }
+
+    #[test]
+    fn bad_indicators_are_refused_without_writing() {
+        let mut mkv = open();
+        let before = mkv.writer.len();
+        let long = "x".repeat(MAX_INDICATORS + 1);
+        for text in ["", "a\nb", "a\\Nb", "{\\b1}", "}", "\t", "señal", "\x7F", &long] {
+            assert_eq!(mkv.indicators(0, 1_000, text).unwrap_err().kind(), ErrorKind::InvalidInput, "{text:?}");
+        }
+        assert_eq!(mkv.indicators(0, 0, "x").unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert_eq!(mkv.writer.len(), before);
+        mkv.indicators(5, 1, &long[1..]).unwrap();
+        let parsed = parse(&mkv.finish().unwrap());
+        assert!(parsed.blocks[0].data.starts_with(b"0,0,Default")); // numbering unaffected
     }
 
     /// Accepts `room` bytes, then reports a full disk.

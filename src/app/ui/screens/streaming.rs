@@ -127,17 +127,7 @@ pub(crate) fn hud_overlay_texts(
     }
     match mode {
         StreamDebugMode::Off => Vec::new(),
-        StreamDebugMode::Minimal => {
-            use crate::pipeline::dashboard::{compact, device};
-            compact(status, device()).into_iter().enumerate().map(|(n, text)| OverlayText {
-                x: 8.0 * ppp,
-                y: (8.0 + n as f32 * 16.0) * ppp,
-                size_px: 13.0 * ppp,
-                align_right: false,
-                color: rgb(255, 255, 255),
-                text,
-            }).collect()
-        }
+        StreamDebugMode::Minimal => Vec::new(), // drawn by bar::Bar
         StreamDebugMode::Full => {
             const ROW_HEIGHT: f32 = FULL_HUD_ROW_HEIGHT;
             const LABEL_WIDTH: usize = FULL_HUD_LABEL_WIDTH;
@@ -175,7 +165,7 @@ pub(crate) fn hud_overlay_texts(
             for (i, (label, value)) in cells.into_iter().enumerate() {
                 let right = two_columns && i >= n_left;
                 let row_in_col = if right { i - n_left } else { i };
-                let y = (8.0 + row_in_col as f32 * ROW_HEIGHT) * ppp;
+                let y = (36.0 + row_in_col as f32 * ROW_HEIGHT) * ppp;
                 let label_x = if right { x2 } else { pad };
                 let value_x = label_x + max_label_w + gap + max_value_w;
                 texts.push(OverlayText { x: label_x, y, size_px, align_right: false, color, text: label });
@@ -205,12 +195,22 @@ pub(crate) fn show(
     frame.fill = egui::Color32::TRANSPARENT;
     egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
         let badge = streaming.recording.badge();
-        if !badge.is_empty() {
-            ui.painter().text(
-                ui.max_rect().left_bottom() + egui::vec2(12., -12.),
-                egui::Align2::LEFT_BOTTOM, badge, FontId::monospace(16.),
-                egui::Color32::from_rgb(255, 78, 90),
-            );
+        let hidden=streaming.bar_hidden && !streaming.recording.active();
+        if app.settings.stream_debug_mode!=StreamDebugMode::Off || !badge.is_empty(){
+            use crate::streaming::video::{bar::{Bar,W,H},hud_overlay::GlyphCache};
+            let bar=Bar::new(&streaming.status,app.settings.stream_debug_mode!=StreamDebugMode::Off,
+                badge,streaming.direct_video_output().shot.state(),hidden);
+            let id=egui::Id::new("game_bar_bitmap");
+            let cached=ctx.data(|d|d.get_temp::<(Bar,egui::TextureHandle)>(id));
+            let texture=if let Some((_,texture))=cached.filter(|(b,_)|*b==bar){texture}
+            else{
+                let bytes:Vec<u8>=bar.paint(&mut GlyphCache::default()).into_iter().flat_map(u32::to_le_bytes).collect();
+                let texture=ctx.load_texture("game_bar",egui::ColorImage::from_rgba_unmultiplied([W,H],&bytes),egui::TextureOptions::NEAREST);
+                ctx.data_mut(|d|d.insert_temp(id,(bar,texture.clone())));
+                texture
+            };
+            ui.painter().image(texture.id(),egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(W as f32,H as f32)/ctx.pixels_per_point()),
+                egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.,1.)),egui::Color32::WHITE);
         }
         let elapsed = streaming.hint_started_at.elapsed();
         let alpha = if elapsed < HINT_VISIBLE {
@@ -223,7 +223,7 @@ pub(crate) fn show(
 
         if alpha > 0.0 {
             ui.vertical_centered(|ui| {
-                ui.add_space(16.0);
+                ui.add_space(40.0);
                 ui.colored_label(
                     theme.text.gamma_multiply(alpha),
                     i18n.text_with(
@@ -243,7 +243,7 @@ pub(crate) fn show(
 
             egui::Area::new(egui::Id::new("latency_test_marker"))
                 .order(egui::Order::Foreground)
-                .anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0))
+                .anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 36.0))
                 .show(ctx, |ui| {
                     let painter = ui.painter();
                     let square = egui::Rect::from_min_size(
@@ -291,7 +291,7 @@ pub(crate) fn show(
 
 // Debug overlay modes: Full, Minimal, or Off.
 match app.settings.stream_debug_mode {
-    StreamDebugMode::Full if !streaming.status.is_empty() => {
+    StreamDebugMode::Full if !hidden && !streaming.status.is_empty() => {
         let rows = build_debug_rows(&streaming.status);
 
         if !rows.is_empty() {
@@ -316,7 +316,7 @@ match app.settings.stream_debug_mode {
 
             egui::Area::new(egui::Id::new("debug_overlay"))
                 .order(egui::Order::Foreground)
-                .anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0))
+                .anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 36.0))
                 .show(ctx, |ui| {
                     let painter = ui.painter();
 
@@ -414,20 +414,6 @@ match app.settings.stream_debug_mode {
                     }
                 });
         }
-    }
-    StreamDebugMode::Minimal if !streaming.status.is_empty() => {
-        use crate::pipeline::dashboard::{compact, device};
-        let lines = compact(&streaming.status, device());
-        egui::Area::new(egui::Id::new("minimal_debug_overlay"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0))
-            .show(ctx, |ui| {
-                egui::Frame::new().fill(egui::Color32::from_black_alpha(150)).inner_margin(5.0).show(ui, |ui| {
-                    for line in lines {
-                        ui.label(egui::RichText::new(line).font(FontId::monospace(13.0)).color(egui::Color32::WHITE));
-                    }
-                });
-            });
     }
     _ => {}
 }

@@ -267,6 +267,7 @@ impl App {
         match command {
             Command::Recording => {
                 if let Some(streaming) = self.state.streaming_mut() {
+                    streaming.bar_hidden=false;
                     streaming.recording.toggle();
                     if streaming.recording.active() {
                         streaming.set_paused(false);

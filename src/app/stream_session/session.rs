@@ -41,6 +41,7 @@ pub(super) enum StallEvent {
 
 pub(crate) struct StreamingSession {
     pub(crate) paused: bool,
+    pub(crate) bar_hidden: bool,
     pub(crate) recording: crate::pipeline::recording::Recording,
     pub(crate) status: String,
     pub(crate) hint_started_at: Instant,
@@ -86,6 +87,7 @@ impl StreamingSession {
         };
         Ok(Self {
             paused: false,
+            bar_hidden:false,
             recording,
             status: "Starting streaming backend".to_owned(),
             hint_started_at: Instant::now(),
@@ -204,7 +206,10 @@ impl StreamingSession {
         let mut error = None;
         for event in events {
             match event {
-                PlaybackBackendEvent::Status(status) => self.status = status,
+                PlaybackBackendEvent::Status(status) => {
+                    self.recording.update_status(&status);
+                    self.status = status;
+                }
                 PlaybackBackendEvent::VideoResolution(width, height) => {
                     self.stream_video_size = Some((width, height));
                 }

@@ -97,7 +97,7 @@ impl Locale {
     }
 }
 
-/// Mini debug mode: bitrate/bandwidth + displayed FPS only, white text on semi-transparent dark rectangle, TOP-RIGHT corner.
+/// Live performance strip and optional expanded diagnostics.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StreamDebugMode {
     #[default]

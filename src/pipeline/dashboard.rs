@@ -62,29 +62,81 @@ pub(crate) fn device() -> (String, String) {
     (bat, percent(wifi))
 }
 
-pub(crate) fn compact(status: &str, (bat, wifi): (String, String)) -> [String; 3] {
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Values(pub [String; 9]);
+
+pub(crate) fn values(status: &str, (bat, wifi): (String, String)) -> Values {
     let field = |key: &str| {
         status
             .split_ascii_whitespace()
             .find_map(|s| s.strip_prefix(key))
             .filter(|s| !s.is_empty())
             .unwrap_or("--")
+            .to_owned()
     };
     let rx = field("rxK:")
         .parse::<u64>()
         .map(|n| format!("{:.2}", n as f64 / 1000.))
         .unwrap_or_else(|_| "--".into());
-    [
-        format!("{} FPS   {}   BAT {bat}", field("shown:"), field("enc:")),
-        format!("RX {rx} Mbps   Wi-Fi {wifi}"),
-        format!(
-            "V {} kbps   QF {}   GAP {} ms",
-            field("bw:"),
-            field("qFull:"),
-            field("rxGap:")
-        ),
-    ]
+    Values([
+        field("shown:"),
+        field("enc:"),
+        field("txK:"),
+        rx,
+        field("bw:"),
+        field("rxGap:"),
+        field("qFull:"),
+        wifi,
+        bat,
+    ])
 }
+impl Values {
+    pub(crate) fn subtitle(&self) -> String {
+        let [fps, res, up, down, video, gap, qf, wifi, bat] = &self.0;
+        let s = format!(
+            "{fps} FPS  {res}  UP {up} kbps  DOWN {down} Mbps  VIDEO {video} kbps  GAP {gap} ms  QF {qf}  WIFI {wifi}  BAT {bat}  REC"
+        );
+        if s.len() > 105 {
+            s.replace("  ", " ")
+        } else {
+            s
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Action {
+    Record,
+    Pause,
+    Camera,
+    Fold,
+    Locked,
+}
+pub(crate) fn hit(x: f32, y: f32, hidden: bool, recording: bool) -> Option<Action> {
+    if !(0.0..=1.0).contains(&x) || !(0.0..=49. / 544.).contains(&y) {
+        return None;
+    }
+    let x = x * 960.;
+    if x >= 906. {
+        return Some(if recording {
+            Action::Locked
+        } else {
+            Action::Fold
+        });
+    }
+    if hidden {
+        return None;
+    }
+    if x >= 858. {
+        Some(Action::Camera)
+    } else if x >= 820. {
+        Some(Action::Pause)
+    } else if x >= 780. {
+        Some(Action::Record)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,24 +147,30 @@ mod tests {
     }
     #[test]
     fn network_vs_video() {
-        let rows = compact(
-            "enc:1280x720 d/p:60/57 bw:3421 rxK:4123 shown:56.8 rxGap:31 qFull:2",
+        let row = values(
+            "enc:1280x720 d/p:60/57 bw:3421 txK:36 rxK:4123 shown:56.8 rxGap:31 qFull:2",
             ("76%+".into(), "71%".into()),
         );
         assert_eq!(
-            rows,
-            [
-                "56.8 FPS   1280x720   BAT 76%+",
-                "RX 4.12 Mbps   Wi-Fi 71%",
-                "V 3421 kbps   QF 2   GAP 31 ms"
-            ]
+            row.subtitle(),
+            "56.8 FPS  1280x720  UP 36 kbps  DOWN 4.12 Mbps  VIDEO 3421 kbps  GAP 31 ms  QF 2  WIFI 71%  BAT 76%+  REC"
         );
+    }
+    #[test]
+    fn touch_regions() {
+        assert_eq!(hit(799. / 960., 0.05, false, false), Some(Action::Record));
+        assert_eq!(hit(834. / 960., 0.05, false, true), Some(Action::Pause));
+        assert_eq!(hit(882. / 960., 0.05, false, true), Some(Action::Camera));
+        assert_eq!(hit(935. / 960., 0.05, true, false), Some(Action::Fold));
+        assert_eq!(hit(935. / 960., 0.05, false, true), Some(Action::Locked));
+        assert_eq!(hit(799. / 960., 0.05, true, false), None);
+        assert_eq!(hit(850. / 960., 0.15, false, false), None);
     }
     #[test]
     fn invalid_values_are_not_zero() {
         assert_eq!(percent(-1), "--");
         assert_eq!(percent(101), "--");
         assert_eq!(percent(0), "0%");
-        assert!(compact("srcfps:60", device())[0].starts_with("-- FPS"));
+        assert!(values("srcfps:60", device()).0[0] == "--");
     }
 }

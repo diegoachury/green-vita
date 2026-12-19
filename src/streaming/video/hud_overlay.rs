@@ -67,6 +67,14 @@ pub(crate) struct OverlayImage {
 }
 
 impl OverlayImage {
+    pub(crate) fn append_bar(&mut self, pixels:&[u32]){
+        for (y,row) in pixels.chunks_exact(960).enumerate(){
+            let Some(left)=row.iter().position(|p|*p!=0) else{continue};
+            let right=row.iter().rposition(|p|*p!=0).unwrap()+1;
+            self.runs.push(Run{x:left as u16,y:y as u16,start:self.pixels.len() as u32,len:(right-left) as u16});
+            self.pixels.extend_from_slice(&row[left..right]);
+        }
+    }
     pub(crate) fn pixel_count(&self) -> usize {
         self.pixels.len()
     }

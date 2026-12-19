@@ -698,10 +698,11 @@ impl VideoReceiver {
             self.link.received_bytes.swap(0, Ordering::Relaxed),
             snapshot.presented, stats_window.as_micros() as u64,
         );
+        let (tx,_) = crate::pipeline::dashboard::rates(self.link.sent_bytes.swap(0,Ordering::Relaxed),0,stats_window.as_micros() as u64);
         let gap = self.link.packet_gap_ms.swap(0, Ordering::Relaxed);
         let full = snapshot.queue_full;
         Some(format!(
-            "rxK:{rx} shown:{shown:.1} qFull:{full} rxGap:{gap} enc:{encoded_resolution} srcfps:{source_fps} {performance} wait:{} drop:{} err:{}{cs_suffix}",
+            "txK:{tx} rxK:{rx} shown:{shown:.1} qFull:{full} rxGap:{gap} enc:{encoded_resolution} srcfps:{source_fps} {performance} wait:{} drop:{} err:{}{cs_suffix}",
             u8::from(self.rtp.waiting_for_keyframe()),
             self.stats.dropped,
             self.stats.decode_errors,

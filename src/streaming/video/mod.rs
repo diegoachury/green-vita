@@ -1,6 +1,8 @@
 mod decoder;
 pub(crate) mod drain;
 pub(crate) mod hud_overlay;
+pub(crate) mod bar;
+pub(crate) mod shot;
 pub(crate) mod rtx_timing;
 pub(crate) mod memory;
 pub(crate) mod metrics;
@@ -57,6 +59,7 @@ struct DirectVideoOutputState {
 /// Pointers are stored as integers so the platform-specific unsafe boundary stays in the code
 /// that registers and consumes the textures.
 pub(crate) struct DirectVideoOutput {
+    pub(crate) shot:shot::Shot,
     state: Mutex<DirectVideoOutputState>,
     frame_displayed: Condvar,
     pub(crate) decoder_ready: AtomicBool,
@@ -75,6 +78,7 @@ impl DirectVideoOutput {
                 next_generation: 0,
             }),
             frame_displayed: Condvar::new(),
+            shot:Default::default(),
             decoder_ready: AtomicBool::new(false),
             width,
             height,

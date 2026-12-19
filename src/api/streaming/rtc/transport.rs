@@ -27,6 +27,7 @@ struct CapturedDatagram {
 #[derive(Default)]
 pub(super) struct LinkStats {
     pub packet_gap_ms: AtomicU32,
+    pub sent_bytes: AtomicU32,
     pub received_bytes: AtomicU32,
     pub offered_bytes: AtomicU32,
     pub discarded: AtomicU32,
@@ -388,8 +389,9 @@ impl RtcTransport {
                 if feedback {
                     self.stats.feedback_errors.fetch_add(1, Ordering::Relaxed);
                 }
-            } else if feedback {
-                METRICS.twcc_sent.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.stats.sent_bytes.fetch_add(bytes.len() as u32, Ordering::Relaxed);
+                if feedback { METRICS.twcc_sent.fetch_add(1, Ordering::Relaxed); }
             }
         }
     }
