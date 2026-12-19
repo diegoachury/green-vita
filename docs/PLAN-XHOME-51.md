@@ -51,3 +51,28 @@ Compilar con `rustc --edition=2024 -O docs/examples/bursty_downlink.rs -o /tmp/r
 A 2500 kbps, intentar enviar video fijo de 5000 kbps produjo 49,17 % de descartes con lotes de 1 ms. Bajar el video del modelo a 1800 evitó esos descartes, pero la agrupación de tráfico aún elevó el p95 a 129,63 ms. Es una prueba de sensibilidad con emisor fijo. No mide la reacción de la Xbox, la red celular, los FPS ni la calidad de imagen. A 200 kbps ni siquiera cabe el piso de video de 500 kbps. La meta en ese caso es poder salir y reconectar.
 
 En las pruebas anteriores con Xbox y TWCC activo, al limitar a 3500 y 2500 kbps se observaron 10 y 20 congelaciones en los intervalos de 71 a 120 s, con caudales ofrecidos de 2223 y 1412 kbps. El siguiente control de red debe alternar TWCC encendido y apagado sobre la misma escena. Medir el caudal antes de limitarlo, la recuperación al retirar el límite y las desconexiones. El diagnóstico no fuerza el bitrate sugerido para la siguiente conexión.
+
+## Resultado del bloque ABBA en auto.8
+
+**FAIL para activar la variante B.** Se mantuvo la política de control. Cada pasada registró 182 intervalos útiles, con 64 movimientos en una misma zona de la partida, sin grabación, sin barra ni diagnóstico. Se verificaron 1280 × 720, reloj de CPU de 444 MHz, bus de 222 MHz y el mismo límite de video. Ninguno de los cuatro CSV perdió filas. El Wi-Fi y la actividad de la escena variaron. La posición inicial del personaje pudo desplazarse entre pasadas.
+
+| Indicador | A1 | B1 | B2 | A2 | A agrupado | B agrupado |
+|---|---:|---:|---:|---:|---:|---:|
+| FPS medios | 56,65 | 49,29 | 56,59 | 56,38 | 56,52 | 52,94 |
+| Video medio en kbps | 4910 | 4896 | 4856 | 4865 | 4887 | 4876 |
+| Edad local p95 en ms | 66,29 | 69,46 | 67,93 | 65,61 | 66,29 | 69,25 |
+| Rechazos | 189 | 634 | 129 | 190 | 379 | 763 |
+| Congelaciones por desbordamiento | 24 | 49 | 29 | 22 | 46 | 78 |
+| Pausas de al menos 100 ms | 51 | 103 | 60 | 57 | 108 | 163 |
+| Pausa máxima en ms | 466 | 2476 | 502 | 634 | 634 | 2476 |
+| Errores de decodificación | 0 | 0 | 0 | 0 | 0 | 0 |
+
+B1 tuvo 63 intervalos con picos de cola estimada superiores a 120 ms frente a 25, 25 y 27 en A1, B2 y A2. También registró un máximo de 533 ms de espera local para procesar un paquete. No se puede atribuir toda la regresión a la política de cola ni toda la espera a la red. Incluso en B2, con 129 rechazos, se contaron más congelaciones que en cualquiera de los controles. El caudal medio cambió menos del 0,3 % entre los grupos.
+
+En el control, 374 de 379 rechazos coincidieron en el mismo segundo con al menos un cuadro clave admitido. La agregación por segundo no determina qué evento ocurrió primero. Para la siguiente iteración conviene medir por cuadro la espera entre recepción y procesamiento, la duración de cada solicitud de reparación y el tiempo hasta volver a presentar una imagen. Usar esa información para evitar trabajo obsoleto en ráfagas, sin desechar referencias H.264 necesarias. Mantener separado el ensayo de adaptación de la Xbox. Este resultado no establece una mejora en datos móviles.
+
+### Grabación con auto.8
+
+**PASS de guardado y reanudación en una muestra.** Con la política anterior, la barra visible y grabación local, se hicieron 32 movimientos y una pausa de unos 16 segundos. El archivo se guardó y se decodificó completo. Contenía 3224 imágenes H.264 a 1280 × 720, 3182 paquetes Opus y 64 líneas ASS espaciadas exactamente un segundo. El video duró 63,78 segundos. No se repitió el error FIFO.
+
+**Continuidad pendiente.** El mayor hueco entre imágenes fue de 2135 ms y terminó con un cuadro clave. El mayor intervalo entre paquetes de audio fue de 139 ms. Las marcas de tiempo crecieron en las tres pistas. El resultado no descarta pausas largas de almacenamiento ni identifica la causa del hueco de imagen. Para separarlas hay que registrar descartes antes del grabador, duración de escrituras y ocupación del canal. Las grabaciones y las trazas originales se conservaron en privado.
