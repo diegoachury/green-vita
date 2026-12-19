@@ -74,7 +74,7 @@ fn mode_card(
             ui.painter().rect_stroke(
                 rect,
                 14.0,
-                egui::Stroke::new(2.0_f32, egui::Color32::WHITE),
+                egui::Stroke::new(2.0_f32, theme.highlight),
                 egui::StrokeKind::Inside,
             );
         }

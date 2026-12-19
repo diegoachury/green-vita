@@ -1,6 +1,6 @@
 [package]
-name = "green-vita"
-version = "0.5.47-auto.5"
+name = "greenvita-51"
+version = "0.5.47-auto.6"
 edition = "2024"
 
 [dependencies]
@@ -34,8 +34,8 @@ ring = { git = "https://github.com/vita-rust/ring.git", branch = "v0.17.14-vita"
 rtc-shared = { git = "https://github.com/Day-OS/rtc.git", branch = "vita" }
 
 [package.metadata.vita]
-title_id = "GREENVITA"
-title_name = "GreenVita"
+title_id = "GVLAB0001"
+title_name = "greenvita-51"
 assets = "static"
 # PS-button capture flags — FULL moonlight pair required (device-proven
 # 2026-11-09): with only "-at 0x0E" the PS bit is invisible to ctrl peeks and

@@ -94,7 +94,7 @@ pub(crate) fn create(
     // 22-packet IDR is complete. AES-128 (10 rounds vs 14) + HMAC-SHA1 instead of
     // software GHASH should roughly halve that. SRTP_AES128_CM_HMAC_SHA1_80 is
     // mandatory-to-implement in WebRTC, so the console must accept it; the
-    // negotiated cipher is written to ux0:data/xcloud-rust/srtp.txt.
+    // negotiated cipher is written to ux0:data/greenvita-lab/srtp.txt.
     {
         use rtc::dtls::extension::extension_use_srtp::SrtpProtectionProfile;
         setting_engine.set_srtp_protection_profiles(vec![

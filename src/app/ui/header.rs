@@ -80,10 +80,9 @@ pub(crate) fn show_header_row_with_action(
 }
 
 fn show_header_identity(ui: &mut egui::Ui, app: &App, theme: Theme, i18n: &I18n) {
-    let logo_size = 36.0;
     let (logo_rect, _) =
-        ui.allocate_exact_size(egui::vec2(logo_size, logo_size), egui::Sense::hover());
-    draw_title_image(ui, &app.service.logo, logo_rect, "xbox-logo");
+        ui.allocate_exact_size(egui::vec2(44.0, 36.0), egui::Sense::hover());
+    draw_title_image(ui, &app.service.logo, logo_rect, "greenvita-51");
     ui.add_space(8.0);
     ui.heading(
         egui::RichText::new(i18n.screen_title(&app.state))

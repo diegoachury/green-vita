@@ -829,8 +829,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "green-vita"
-version = "0.5.47-auto.5"
+name = "greenvita-51"
+version = "0.5.47-auto.6"
 dependencies = [
  "ab_glyph",
  "anyhow",

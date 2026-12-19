@@ -4,7 +4,7 @@
 //! This version buffers rows in RAM and flushes once at session end,
 //! avoiding filesystem I/O during the hot path.
 //!
-//! CSV is written to ux0:data/xcloud-rust/metrics.csv at session teardown.
+//! CSV is written to ux0:data/greenvita-lab/metrics.csv at session teardown.
 //! During the session, zero touches ux0:.
 
 use super::metrics::{MetricsSnapshot, drain_metrics, reset_session_metrics};
@@ -80,14 +80,14 @@ impl MetricsCsvLog {
         true
     }
 
-    /// Flush the entire buffer to ux0:data/xcloud-rust/metrics.csv.
+    /// Flush the entire buffer to ux0:data/greenvita-lab/metrics.csv.
     /// Must be called once at session end (from RtcWorker::drop).
     /// Tolerant of path being unavailable (off-device: silently skip).
     pub(crate) fn flush(&self) {
         let buffer = self.rows.lock().unwrap_or_else(|_| panic!("metrics_csv_log flush mutex poisoned"));
-        let path = std::path::Path::new("ux0:data/xcloud-rust/metrics.csv");
+        let path = std::path::Path::new("ux0:data/greenvita-lab/metrics.csv");
         // Ensure directory exists (no-op if already exists on-device; off-device will fail)
-        let _ = std::fs::create_dir_all("ux0:data/xcloud-rust");
+        let _ = std::fs::create_dir_all("ux0:data/greenvita-lab");
         // Build the full CSV content once: header + all rows + footer
         let duration_s = self.started_at.elapsed().as_secs();
         let footer = format!(

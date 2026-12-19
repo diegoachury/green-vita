@@ -64,7 +64,7 @@ fn controls_banner(ui: &mut egui::Ui, app: &App, theme: Theme, i18n: &I18n) {
     let combo = app.settings.menu_combo();
     egui::Frame::NONE
         .fill(egui::Color32::from_rgb(0x1c, 0x1f, 0x24))
-        .stroke(egui::Stroke::new(2.0_f32, theme.accent))
+        .stroke(egui::Stroke::new(2.0_f32, theme.highlight))
         .corner_radius(8.0)
         .inner_margin(egui::Margin::symmetric(20, 12))
         .show(ui, |ui| {

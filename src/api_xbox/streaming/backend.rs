@@ -75,7 +75,7 @@ impl XboxStreamingBackend {
                     if let Ok(mut file) = std::fs::OpenOptions::new()
                         .create(true)
                         .append(true)
-                        .open("ux0:data/xcloud-rust/worker-error.log")
+                        .open("ux0:data/greenvita-lab/worker-error.log")
                     {
                         let _ = writeln!(file, "{message}");
                     }

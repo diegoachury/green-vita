@@ -150,7 +150,7 @@ pub fn show_selectable_list(
                             row_rect.min,
                             egui::pos2(row_rect.min.x + 3.0, row_rect.max.y),
                         );
-                        ui.painter().rect_filled(accent_rect, 2.0, theme.accent);
+                        ui.painter().rect_filled(accent_rect, 2.0, theme.highlight);
                     } else if response.hovered() {
                         ui.painter().rect_filled(
                             row_rect,

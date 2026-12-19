@@ -185,11 +185,11 @@ fn finish(p: &mut Probe) {
     #[cfg(target_os = "vita")]
     {
         use std::io::Write;
-        let _ = std::fs::create_dir_all("ux0:data/xcloud-rust");
+        let _ = std::fs::create_dir_all("ux0:data/greenvita-lab");
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open("ux0:data/xcloud-rust/latency-probe.txt")
+            .open("ux0:data/greenvita-lab/latency-probe.txt")
         {
             let _ = f.write_all(line.as_bytes());
         }

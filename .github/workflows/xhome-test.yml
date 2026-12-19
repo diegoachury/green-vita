@@ -5,6 +5,8 @@ on:
     paths:
       - 'src/**'
       - 'tools/**'
+      - 'assets/**'
+      - 'static/**'
       - 'Cargo.*'
       - '.github/workflows/xhome-test.yml'
   workflow_dispatch:
@@ -49,19 +51,18 @@ jobs:
           export GIT_SHA="${GITHUB_SHA:0:7}"
           export BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           # Keep test builds separate from the installed release and its user data.
-          sed -i 's/^title_id = "GREENVITA"/title_id = "GVLAB0001"/;s/^title_name = "GreenVita"/title_name = "GreenVita Lab"/' Cargo.toml
+          grep -q '^title_name = "greenvita-51"' Cargo.toml
           grep -q '^title_id = "GVLAB0001"' Cargo.toml
-          find src -type f -name '*.rs' -exec sed -i 's|ux0:data/xcloud-rust|ux0:data/greenvita-lab|g' {} +
           grep -q 'ux0:data/greenvita-lab/recordings' src/pipeline/recording.rs
           if grep -r -F 'ux0:data/xcloud-rust' src; then exit 1; fi
           cargo vita build vpk --release
           cd target/armv7-sony-vita-newlibeabihf/release
-          sha256sum green-vita.vpk > green-vita.vpk.sha256
+          sha256sum greenvita-51.vpk > greenvita-51.vpk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: xhome-test-${{ github.run_id }}
           path: |
-            target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
-            target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk.sha256
+            target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
+            target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk.sha256
           if-no-files-found: error
           retention-days: 1

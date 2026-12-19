@@ -85,10 +85,10 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand
             match app.active_title_name() {
                 Some(title_name) => {
                     ui.heading(egui::RichText::new(title_name).color(theme.text_bright));
-                    ui.colored_label(theme.accent, i18n.text("screen-paused"));
+                    ui.colored_label(theme.highlight, i18n.text("screen-paused"));
                 }
                 None => {
-                    ui.heading(egui::RichText::new(i18n.text("screen-paused")).color(theme.accent));
+                    ui.heading(egui::RichText::new(i18n.text("screen-paused")).color(theme.highlight));
                 }
             }
             // Stall banner: the connection went silent (console idle/screensaver);

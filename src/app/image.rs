@@ -32,11 +32,11 @@ impl TitleImage {
     }
 }
 
-const XBOX_LOGO_PNG: &[u8] = include_bytes!("../../assets/xbox-logo-white.png");
+const APP_LOGO_PNG: &[u8] = include_bytes!("../../assets/greenvita-51.png");
 
 pub(super) fn load_bundled_logo() -> Arc<TitleImage> {
     let image =
-        image::load_from_memory(XBOX_LOGO_PNG).expect("bundled Xbox logo PNG failed to decode");
+        image::load_from_memory(APP_LOGO_PNG).expect("bundled greenvita-51 logo PNG failed to decode");
     let rgba = image.to_rgba8();
     let (width, height) = rgba.dimensions();
     Arc::new(TitleImage::new(rgba.into_raw(), width, height))

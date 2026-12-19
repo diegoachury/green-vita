@@ -90,7 +90,7 @@ pub(crate) fn flush() {
         return;
     };
     let missed = MISSED.load(Relaxed);
-    let path = "ux0:data/xcloud-rust/recovery.csv";
+    let path = "ux0:data/greenvita-lab/recovery.csv";
     if let Err(e) =
         std::fs::File::create(path).and_then(|f| export(io::BufWriter::new(f), trace, missed))
     {

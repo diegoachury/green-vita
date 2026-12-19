@@ -227,7 +227,7 @@ impl DrainPolicy {
 }
 
 /// RAM-buffered drain log, written once at session end to
-/// `ux0:data/xcloud-rust/decoder-drain.txt` (no file I/O on the decode
+/// `ux0:data/greenvita-lab/decoder-drain.txt` (no file I/O on the decode
 /// thread during the session).
 struct DrainLog {
     started_at: Instant,
@@ -310,8 +310,8 @@ pub(crate) fn flush() {
         content.push_str(line);
         content.push('\n');
     }
-    let _ = std::fs::create_dir_all("ux0:data/xcloud-rust");
-    if let Err(error) = std::fs::write("ux0:data/xcloud-rust/decoder-drain.txt", content) {
+    let _ = std::fs::create_dir_all("ux0:data/greenvita-lab");
+    if let Err(error) = std::fs::write("ux0:data/greenvita-lab/decoder-drain.txt", content) {
         eprintln!("decoder drain log: write failed: {error}");
     }
 }

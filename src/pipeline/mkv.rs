@@ -331,8 +331,8 @@ fn write_header(out: &mut Vec<u8>, width: u32, height: u32, avcc: &[u8]) {
     out.extend_from_slice(&UNKNOWN_SIZE);
     put_master(out, INFO, |out| {
         put_uint(out, TIMESTAMP_SCALE, 1_000_000); // block times in ms
-        put_bytes(out, MUXING_APP, b"GreenVita");
-        put_bytes(out, WRITING_APP, b"GreenVita");
+        put_bytes(out, MUXING_APP, b"greenvita-51");
+        put_bytes(out, WRITING_APP, b"greenvita-51");
     });
     put_master(out, TRACKS, |out| {
         put_master(out, TRACK_ENTRY, |out| {

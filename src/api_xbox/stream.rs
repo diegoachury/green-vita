@@ -164,11 +164,11 @@ impl Stream {
         // Persist both SDPs for protocol diffing against working clients (pull via FTP).
         if let Ok(answer_sdp) = &answer {
             let _ = crate::fs_utils::write_file_truncating(
-                "ux0:data/xcloud-rust/last-offer.sdp",
+                "ux0:data/greenvita-lab/last-offer.sdp",
                 sdp,
             );
             let _ = crate::fs_utils::write_file_truncating(
-                "ux0:data/xcloud-rust/last-answer.sdp",
+                "ux0:data/greenvita-lab/last-answer.sdp",
                 answer_sdp,
             );
         }

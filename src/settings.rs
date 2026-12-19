@@ -1,13 +1,13 @@
-//! User-editable settings, persisted to `ux0:data/xcloud-rust/settings.json` on each change.
+//! User-editable settings, persisted to `ux0:data/greenvita-lab/settings.json` on each change.
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-const SETTINGS_DIR: &str = "ux0:data/xcloud-rust";
-const SETTINGS_PATH: &str = "ux0:data/xcloud-rust/settings.json";
+const SETTINGS_DIR: &str = "ux0:data/greenvita-lab";
+const SETTINGS_PATH: &str = "ux0:data/greenvita-lab/settings.json";
 /// Where an unparsable settings.json is kept before defaults are written.
-const SETTINGS_INVALID_PATH: &str = "ux0:data/xcloud-rust/settings.invalid.json";
+const SETTINGS_INVALID_PATH: &str = "ux0:data/greenvita-lab/settings.invalid.json";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Locale {

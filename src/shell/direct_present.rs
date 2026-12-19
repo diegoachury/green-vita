@@ -10,7 +10,7 @@
 //! writing the decoded frame straight into the framebuffer.
 //!
 //! Diagnostics: every call increments OK or FALLBACK (with a reason), and a
-//! small report is written to `ux0:data/xcloud-rust/direct-present.txt` every
+//! small report is written to `ux0:data/greenvita-lab/direct-present.txt` every
 //! 5 s so the FTP pull confirms the direct path is actually firing. Set
 //! `STRICT` to true to disable the fallback (a fallback then skips present,
 //! leaving the last frame on screen -- a deliberate, visible signal).
@@ -56,9 +56,9 @@ fn report(ok: u64, fallback: u64, reason: &str) {
         return;
     }
     LAST_REPORT_MS.store(now, Ordering::Relaxed);
-    let _ = std::fs::create_dir_all("ux0:data/xcloud-rust");
+    let _ = std::fs::create_dir_all("ux0:data/greenvita-lab");
     let _ = std::fs::write(
-        "ux0:data/xcloud-rust/direct-present.txt",
+        "ux0:data/greenvita-lab/direct-present.txt",
         format!("ok={ok} fallback={fallback} last_reason={reason}\n"),
     );
 }

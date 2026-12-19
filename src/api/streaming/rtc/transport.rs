@@ -16,7 +16,7 @@ use tokio::net::UdpSocket;
 /// A datagram captured by the dedicated receive thread together with its true
 /// wire-arrival instant.
 struct CapturedDatagram {
-    data: Vec<u8>,
+    data: BytesMut,
     peer_addr: SocketAddr,
     at: Instant,
     /// µs since RX_CLOCK at capture (true wire arrival) — feeds TWCC stamps.
@@ -155,9 +155,9 @@ impl RtcTransport {
             // stderr is not retrievable from the device, so keep one line on
             // disk next to metrics.csv / rtp-dump.bin for the FTP pull.
             // `requested_bytes=0` would mean the ladder did not run.
-            let _ = std::fs::create_dir_all("ux0:data/xcloud-rust");
+            let _ = std::fs::create_dir_all("ux0:data/greenvita-lab");
             let _ = std::fs::write(
-                "ux0:data/xcloud-rust/rcvbuf.txt",
+                "ux0:data/greenvita-lab/rcvbuf.txt",
                 format!(
                     "default_bytes={} requested_bytes={} effective_bytes={}\n",
                     size.max(0),
@@ -305,7 +305,7 @@ impl RtcTransport {
                             }
                             rx.received_bytes.fetch_add(n as u32, Ordering::Relaxed);
                             let datagram = CapturedDatagram {
-                                data: buf[..n].to_vec(),
+                                data: BytesMut::from(&buf[..n]),
                                 peer_addr,
                                 at,
                                 at_us: at
@@ -410,7 +410,7 @@ impl RtcTransport {
                             ecn: None,
                             transport_protocol: TransportProtocol::UDP,
                         },
-                        message: BytesMut::from(datagram.data.as_slice()),
+                        message: datagram.data,
                     }) {
                         eprintln!(
                             "Failed to handle WebRTC UDP packet from {}: {error}",

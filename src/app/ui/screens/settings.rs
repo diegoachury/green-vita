@@ -400,7 +400,7 @@ fn about(ui: &mut egui::Ui, theme: Theme, i18n: &I18n, app: &App) {
         ui,
         theme,
         format!(
-            "v{}  |  {}  |  {}",
+            "greenvita-51  v{}  |  {}  |  {}",
             APP_VERSION,
             &GIT_COMMIT[..8.min(GIT_COMMIT.len())],
             BUILD_TIMESTAMP

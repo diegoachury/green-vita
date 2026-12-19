@@ -7,13 +7,13 @@ use std::time::{Duration, Instant};
 
 const CLIENT_ID: &str = "1f907974-e22b-4810-a9de-d9647380c97e";
 const OAUTH_SCOPE: &str = "xboxlive.signin openid profile offline_access";
-const TOKEN_STORE_DIR: &str = "ux0:data/xcloud-rust";
-const TOKEN_STORE_PATH: &str = "ux0:data/xcloud-rust/xcloud-tokens.json";
+const TOKEN_STORE_DIR: &str = "ux0:data/greenvita-lab";
+const TOKEN_STORE_PATH: &str = "ux0:data/greenvita-lab/xcloud-tokens.json";
 // File fallback for the token key: the SceShell fself authid (PS-button capture,
 // Cargo.toml vita_make_fself_flags) breaks SafeMemory persistence across process
 // restarts, so the key also lives on the memory card - a conscious at-rest
 // security tradeoff (documented in HOME-BUTTON-BRAINSTORM.md §11).
-const TOKEN_KEY_PATH: &str = "ux0:data/xcloud-rust/token-key.json";
+const TOKEN_KEY_PATH: &str = "ux0:data/greenvita-lab/token-key.json";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const TOKEN_STORE_VERSION: u8 = 1;
 const TOKEN_KEY_MAGIC: &[u8; 8] = b"GVTKEY01";

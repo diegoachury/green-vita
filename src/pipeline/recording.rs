@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const DIRECTORY: &str = "ux0:data/xcloud-rust/recordings";
+const DIRECTORY: &str = "ux0:data/greenvita-lab/recordings";
 const QUEUE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PART: u64 = 1024 * 1024 * 1024;
 const ARMED: u8 = 1;
@@ -367,7 +367,7 @@ fn output(dir: &Path, ext: &str) -> io::Result<File> {
         .unwrap_or_default()
         .as_millis();
     for n in 0..100 {
-        let path = dir.join(format!("GreenVita-{stamp}-{n:02}.{ext}"));
+        let path = dir.join(format!("greenvita-51-{stamp}-{n:02}.{ext}"));
         match OpenOptions::new().write(true).create_new(true).open(path) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             other => return other,
