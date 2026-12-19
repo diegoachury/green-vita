@@ -130,6 +130,7 @@ settings-xhome-auto-sub = Protokolliert ab dem nächsten Konsolenstream Netzlast
 settings-xhome-adaptive = Auto Balancer · xHome (experimentell)
 settings-xhome-adaptive-sub = Fordert die Konsole ab Streambeginn per TWCC auf, die Bitrate anzupassen. Obergrenze: 5000 kbit/s oder dein manuelles Limit, falls es niedriger ist.
 settings-xhome-lab-sub = Begrenzt den Download nur im nächsten Konsolenstream zwischen Sekunde 60 und 120. Kann Aussetzer verursachen.
+settings-xhome-next-cap-sub = Vorschlag nach dem letzten Konsolenstream. Aktivieren, um ihn einmalig im nächsten zu verwenden. Dein manuelles Limit bleibt unverändert.
 settings-bitrate = Obergrenze für den Videostream (Links/Rechts zum Ändern). Senken, wenn das Bild bei schwachem WLAN zerfällt; der Bildschirm hat 960x544, über ~5000 kbit/s bringt wenig. Gilt ab dem nächsten Stream.
 settings-repair-window-auto = Verlustreparatur: Auto
 settings-repair-window-off = Verlustreparatur: Aus

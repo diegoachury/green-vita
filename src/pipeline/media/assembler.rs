@@ -655,6 +655,23 @@ impl AccessUnitAssembler {
         self.resolved_queue.pop_front()
     }
 
+    /// Earliest deadline that `flush_due` would act on at or before `until`.
+    /// Calling `flush_due` at exactly that time makes the outcome depend on when
+    /// packets arrived, not on how often the caller came by. Each call with the
+    /// returned time makes progress, so stepping through them ends.
+    pub(crate) fn next_due(&self, until: u64) -> Option<u64> {
+        let parked = self.grace_parked.as_ref().map(|(_, deadline, _)| *deadline);
+        let open = self.current_au.as_ref().and_then(|au| {
+            if au.marker_seen {
+                return Some(au.marker_seen_at_us + MARKER_FILL_WINDOW_US + 1);
+            }
+            let since = au.hole_since_us.filter(|_| !au.nack_reported)?;
+            (!not_yet_nacked(compute_missing_ranges(&au.payloads), &au.early_nacked).is_empty())
+                .then_some(since + EARLY_NACK_US)
+        });
+        parked.into_iter().chain(open).min().filter(|due| *due <= until)
+    }
+
     /// 0.5.39: NACK the holes of the open AU before its marker once a hole
     /// has lasted `EARLY_NACK_US`. A large frame can take 20 ms or more to
     /// arrive (frame spread p90 6.5 ms, p99 ~100 ms in the Chrome capture);

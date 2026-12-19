@@ -31,6 +31,8 @@ pub(crate) struct TitleInitialOverlay {
 pub struct App {
     pub settings: Settings,
     pub(crate) lab_next_kbps: u32,
+    /// Suggested cap the player accepted for the next home connection, 0 = none.
+    pub(crate) next_cap_kbps: u32,
     pub(crate) service: Service,
     pub(crate) state: AppState,
     pub(crate) menu: MenuState,
@@ -85,6 +87,7 @@ impl App {
 
         let mut app = Self {
             lab_next_kbps: 0,
+            next_cap_kbps: 0,
             service,
             state: AppState::InitializeAuthentication,
             menu: MenuState::default(),

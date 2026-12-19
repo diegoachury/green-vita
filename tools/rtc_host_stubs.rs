@@ -1,0 +1,816 @@
+//! Stand-ins for the crates behind the RTC path, just enough to compile the
+//! production files on a host with `rustc` alone. Nothing here is a protocol
+//! implementation: the fake peer hands over packets as they come.
+#![allow(clippy::all)]
+use std::any::Any;
+use std::collections::VecDeque;
+use std::fmt;
+use std::net::SocketAddr;
+use std::ops::Deref;
+use std::time::Instant;
+
+// ---- anyhow ----------------------------------------------------------------
+pub struct Error(String);
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl<E: std::error::Error> From<E> for Error {
+    fn from(e: E) -> Self {
+        Self(e.to_string())
+    }
+}
+pub trait Context<T> {
+    fn context<C: fmt::Display>(self, c: C) -> Result<T>;
+    fn with_context<C: fmt::Display>(self, c: impl FnOnce() -> C) -> Result<T>;
+}
+impl<T, E: fmt::Display> Context<T> for std::result::Result<T, E> {
+    fn context<C: fmt::Display>(self, c: C) -> Result<T> {
+        self.map_err(|e| Error(format!("{c}: {e}")))
+    }
+    fn with_context<C: fmt::Display>(self, c: impl FnOnce() -> C) -> Result<T> {
+        self.map_err(|e| Error(format!("{}: {e}", c())))
+    }
+}
+
+// ---- bytes -----------------------------------------------------------------
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Bytes(std::sync::Arc<Vec<u8>>);
+impl Bytes {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn copy_from_slice(data: &[u8]) -> Self {
+        data.to_vec().into()
+    }
+    pub fn from_static(data: &'static [u8]) -> Self {
+        data.to_vec().into()
+    }
+}
+impl From<Vec<u8>> for Bytes {
+    fn from(v: Vec<u8>) -> Self {
+        Self(v.into())
+    }
+}
+impl Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+impl fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:02x?}", &self.0[..])
+    }
+}
+#[derive(Clone, Default, Debug)]
+pub struct BytesMut(Vec<u8>);
+impl From<&[u8]> for BytesMut {
+    fn from(v: &[u8]) -> Self {
+        Self(v.to_vec())
+    }
+}
+impl Deref for BytesMut {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+// ---- tokio -----------------------------------------------------------------
+pub mod net {
+    use super::*;
+    #[derive(Default)]
+    pub struct UdpSocket {
+        pub sent: std::sync::Mutex<Vec<Vec<u8>>>,
+        pub fail: std::sync::atomic::AtomicBool,
+    }
+    impl UdpSocket {
+        pub fn from_std(_: std::net::UdpSocket) -> std::io::Result<Self> {
+            Ok(Self::default())
+        }
+        pub async fn send_to(&self, data: &[u8], _: SocketAddr) -> std::io::Result<usize> {
+            if self.fail.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(std::io::Error::other("refused"));
+            }
+            self.sent.lock().unwrap().push(data.to_vec());
+            Ok(data.len())
+        }
+        pub async fn readable(&self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+}
+pub mod sync {
+    #[derive(Default)]
+    pub struct Notify;
+    impl Notify {
+        pub fn new() -> Self {
+            Self
+        }
+        pub fn notify_one(&self) {}
+        pub async fn notified(&self) {}
+    }
+}
+pub mod time {
+    pub async fn sleep(_: std::time::Duration) {}
+    pub async fn timeout<T>(
+        _: std::time::Duration,
+        f: impl Future<Output = T>,
+    ) -> std::result::Result<T, std::io::Error> {
+        Ok(f.await)
+    }
+}
+pub mod runtime {
+    pub struct Builder;
+    pub struct Runtime;
+    impl Builder {
+        pub fn new_current_thread() -> Self {
+            Self
+        }
+        pub fn enable_all(&mut self) -> &mut Self {
+            self
+        }
+        pub fn build(&mut self) -> std::io::Result<Runtime> {
+            Ok(Runtime)
+        }
+    }
+    impl Runtime {
+        pub fn block_on<T>(&self, f: impl Future<Output = T>) -> T {
+            super::block_on(f)
+        }
+    }
+}
+/// Checks that every branch type-checks; runs none of them.
+#[macro_export]
+macro_rules! select {
+    ($($name:pat = $future:expr => $body:block $(,)?)*) => {
+        if false { $(let $name = $future.await; $body;)* }
+    };
+}
+pub fn block_on<T>(f: impl Future<Output = T>) -> T {
+    let mut f = std::pin::pin!(f);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+// ---- h264_reader: start codes, NAL types, and a test-only SPS whose three
+// bytes after the header are width/16, height/16 and "complete" ----------------
+pub mod nal {
+    #[derive(PartialEq, Eq)]
+    pub enum UnitType {
+        SliceLayerWithoutPartitioningIdr,
+        SeqParameterSet,
+        Other,
+    }
+    pub struct NalHeader(pub u8);
+    impl NalHeader {
+        pub fn nal_unit_type(&self) -> UnitType {
+            match self.0 & 31 {
+                5 => UnitType::SliceLayerWithoutPartitioningIdr,
+                7 => UnitType::SeqParameterSet,
+                _ => UnitType::Other,
+            }
+        }
+    }
+    pub struct RefNal<'a>(pub &'a [u8]);
+    pub trait Nal {
+        fn header(&self) -> Result<NalHeader, ()>;
+        fn is_complete(&self) -> bool;
+        fn rbsp_bits(&self) -> Vec<u8>;
+    }
+    impl Nal for RefNal<'_> {
+        fn header(&self) -> Result<NalHeader, ()> {
+            self.0.first().map(|b| NalHeader(*b)).ok_or(())
+        }
+        fn is_complete(&self) -> bool {
+            true
+        }
+        fn rbsp_bits(&self) -> Vec<u8> {
+            self.0[1..].to_vec()
+        }
+    }
+    pub mod sps {
+        pub struct Colour {
+            pub matrix_coefficients: u8,
+        }
+        pub struct Signal {
+            pub colour_description: Option<Colour>,
+        }
+        pub struct Vui {
+            pub video_signal_type: Option<Signal>,
+        }
+        pub struct SeqParameterSet {
+            size: (u32, u32),
+            pub vui_parameters: Option<Vui>,
+        }
+        impl SeqParameterSet {
+            pub fn from_bits(bits: Vec<u8>) -> Result<Self, ()> {
+                let [w, h, ..] = bits[..] else { return Err(()) };
+                let size = (u32::from(w) * 16, u32::from(h) * 16);
+                Ok(Self { size, vui_parameters: None })
+            }
+            pub fn pixel_dimensions(&self) -> Result<(u32, u32), ()> {
+                Ok(self.size)
+            }
+        }
+    }
+}
+pub mod push {
+    pub enum NalInterest {
+        Ignore,
+        Buffer,
+    }
+}
+pub mod annexb {
+    use super::{nal::RefNal, push::NalInterest};
+    pub struct AnnexBReader<F>(F);
+    impl<F: FnMut(RefNal<'_>) -> NalInterest> AnnexBReader<F> {
+        pub fn accumulate(f: F) -> Self {
+            Self(f)
+        }
+        pub fn push(&mut self, mut data: &[u8]) {
+            while let Some(at) = data.windows(3).position(|w| w == [0, 0, 1]) {
+                data = &data[at + 3..];
+                let end = data.windows(3).position(|w| w == [0, 0, 1]).unwrap_or(data.len());
+                (self.0)(RefNal(&data[..end]));
+            }
+        }
+        pub fn reset(&mut self) {}
+    }
+}
+
+// ---- rtcp ------------------------------------------------------------------
+pub trait RtcpPacket: Any {
+    fn as_any(&self) -> &dyn Any;
+}
+impl<T: Any> RtcpPacket for T {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+pub use RtcpPacket as Packet;
+pub mod reception_report {
+    #[derive(Debug, Default, Clone, PartialEq)]
+    pub struct ReceptionReport {
+        pub ssrc: u32,
+        pub fraction_lost: u8,
+        pub total_lost: u32,
+        pub last_sequence_number: u32,
+        pub jitter: u32,
+        pub last_sender_report: u32,
+        pub delay: u32,
+    }
+}
+pub mod receiver_report {
+    #[derive(Default)]
+    pub struct ReceiverReport {
+        pub ssrc: u32,
+        pub reports: Vec<super::reception_report::ReceptionReport>,
+        pub profile_extensions: Vec<u8>,
+    }
+}
+pub mod source_description {
+    pub enum SdesType {
+        SdesCname,
+    }
+    pub struct SourceDescriptionItem {
+        pub sdes_type: SdesType,
+        pub text: super::Bytes,
+    }
+    pub struct SourceDescriptionChunk {
+        pub source: u32,
+        pub items: Vec<SourceDescriptionItem>,
+    }
+    pub struct SourceDescription {
+        pub chunks: Vec<SourceDescriptionChunk>,
+    }
+}
+pub mod payload_feedbacks {
+    pub mod picture_loss_indication {
+        pub struct PictureLossIndication {
+            pub sender_ssrc: u32,
+            pub media_ssrc: u32,
+        }
+    }
+}
+pub mod transport_feedbacks {
+    pub mod transport_layer_nack {
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct NackPair {
+            pub packet_id: u16,
+            pub lost_packets: u16,
+        }
+        #[derive(Clone, Debug)]
+        pub struct TransportLayerNack {
+            pub sender_ssrc: u32,
+            pub media_ssrc: u32,
+            pub nacks: Vec<NackPair>,
+        }
+    }
+    pub mod transport_layer_cc {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub enum SymbolTypeTcc {
+            #[default]
+            PacketNotReceived,
+            PacketReceivedSmallDelta,
+            PacketReceivedLargeDelta,
+        }
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        pub enum StatusChunkTypeTcc {
+            #[default]
+            RunLengthChunk,
+            StatusVectorChunk,
+        }
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        pub enum SymbolSizeTypeTcc {
+            #[default]
+            OneBit,
+            TwoBit,
+        }
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct RunLengthChunk {
+            pub type_tcc: StatusChunkTypeTcc,
+            pub packet_status_symbol: SymbolTypeTcc,
+            pub run_length: u16,
+        }
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct StatusVectorChunk {
+            pub type_tcc: StatusChunkTypeTcc,
+            pub symbol_size: SymbolSizeTypeTcc,
+            pub symbol_list: Vec<SymbolTypeTcc>,
+        }
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum PacketStatusChunk {
+            RunLengthChunk(RunLengthChunk),
+            StatusVectorChunk(StatusVectorChunk),
+        }
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct RecvDelta {
+            pub type_tcc_packet: SymbolTypeTcc,
+            pub delta: i64,
+        }
+        #[derive(Clone, Debug)]
+        pub struct TransportLayerCc {
+            pub sender_ssrc: u32,
+            pub media_ssrc: u32,
+            pub base_sequence_number: u16,
+            pub packet_status_count: u16,
+            pub reference_time: u32,
+            pub fb_pkt_count: u8,
+            pub packet_chunks: Vec<PacketStatusChunk>,
+            pub recv_deltas: Vec<RecvDelta>,
+        }
+    }
+}
+/// RFC 4585 generic NACK only, for media.rs `nack_tests`.
+pub mod packet {
+    use super::{RtcpPacket, transport_feedbacks::transport_layer_nack::*};
+    pub fn marshal(packets: &[Box<dyn RtcpPacket>]) -> Result<Vec<u8>, ()> {
+        let mut out = Vec::new();
+        for packet in packets {
+            let nack = (**packet).as_any().downcast_ref::<TransportLayerNack>().ok_or(())?;
+            out.extend([0x81, 205]);
+            out.extend((2 + nack.nacks.len() as u16).to_be_bytes());
+            out.extend(nack.sender_ssrc.to_be_bytes());
+            out.extend(nack.media_ssrc.to_be_bytes());
+            for pair in &nack.nacks {
+                out.extend(pair.packet_id.to_be_bytes());
+                out.extend(pair.lost_packets.to_be_bytes());
+            }
+        }
+        Ok(out)
+    }
+    pub fn unmarshal(data: &mut &[u8]) -> Result<Vec<Box<dyn RtcpPacket>>, ()> {
+        let word = |at: usize| u32::from_be_bytes(data[at..at + 4].try_into().unwrap());
+        let nacks = data[12..]
+            .chunks(4)
+            .map(|c| NackPair {
+                packet_id: u16::from_be_bytes([c[0], c[1]]),
+                lost_packets: u16::from_be_bytes([c[2], c[3]]),
+            })
+            .collect();
+        Ok(vec![Box::new(TransportLayerNack { sender_ssrc: word(4), media_ssrc: word(8), nacks })])
+    }
+}
+
+// ---- rtc_media -------------------------------------------------------------
+pub mod io {
+    pub mod sample_builder {
+        use crate::stubs::{Bytes, rtp};
+        pub struct Sample {
+            pub data: Bytes,
+            pub packet_timestamp: u32,
+        }
+        pub struct SampleBuilder<T>(std::collections::VecDeque<rtp::Packet>, std::marker::PhantomData<T>);
+        impl<T> SampleBuilder<T> {
+            pub fn new(_: u16, _: T, _: u32) -> Self {
+                Self(Default::default(), std::marker::PhantomData)
+            }
+            pub fn with_max_time_delay(self, _: std::time::Duration) -> Self {
+                self
+            }
+            pub fn push(&mut self, packet: rtp::Packet) {
+                self.0.push_back(packet);
+            }
+            pub fn pop(&mut self) -> Option<Sample> {
+                let packet = self.0.pop_front()?;
+                Some(Sample { packet_timestamp: packet.header.timestamp, data: packet.payload })
+            }
+        }
+    }
+}
+
+// ---- rtc -------------------------------------------------------------------
+pub mod rtp {
+    use super::Bytes;
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct Extension {
+        pub id: u8,
+        pub payload: Bytes,
+    }
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct Header {
+        pub marker: bool,
+        pub payload_type: u8,
+        pub sequence_number: u16,
+        pub timestamp: u32,
+        pub ssrc: u32,
+        pub extensions: Vec<Extension>,
+    }
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct Packet {
+        pub header: Header,
+        pub payload: Bytes,
+    }
+    pub mod packetizer {
+        pub trait Depacketizer {
+            fn depacketize(&mut self, packet: &super::Bytes) -> Result<super::Bytes, ()>;
+            fn is_partition_head(&self, payload: &super::Bytes) -> bool;
+        }
+    }
+    pub mod codec {
+        pub mod opus {
+            pub struct OpusPacket;
+        }
+        /// RFC 6184 depacketizer for the differential oracle in rtp_tests.rs,
+        /// written from the RFC and the rules quoted in assembler.rs.
+        pub mod h264 {
+            use super::super::{Bytes, packetizer::Depacketizer};
+            #[derive(Default)]
+            pub struct H264Packet {
+                fragments: Option<Vec<u8>>,
+            }
+            impl Depacketizer for H264Packet {
+                fn depacketize(&mut self, p: &Bytes) -> Result<Bytes, ()> {
+                    const START: [u8; 4] = [0, 0, 0, 1];
+                    if p.len() <= 1 || (p.len() == 2 && p[0] & 31 != 9) {
+                        return Err(());
+                    }
+                    let mut out = Vec::new();
+                    match p[0] & 31 {
+                        1..=23 => {
+                            out.extend(START);
+                            out.extend_from_slice(p);
+                        }
+                        24 => {
+                            let mut rest = &p[1..];
+                            while !rest.is_empty() {
+                                let (size, tail) = rest.split_first_chunk::<2>().ok_or(())?;
+                                let size = usize::from(u16::from_be_bytes(*size));
+                                out.extend(START);
+                                out.extend_from_slice(tail.get(..size).ok_or(())?);
+                                rest = &tail[size..];
+                            }
+                        }
+                        28 => {
+                            let body = self.fragments.get_or_insert_default();
+                            body.extend_from_slice(&p[2..]);
+                            if p[1] & 0x40 != 0 {
+                                out.extend(START);
+                                out.push((p[0] & 0x60) | (p[1] & 31));
+                                out.append(&mut self.fragments.take().unwrap());
+                            }
+                        }
+                        _ => return Err(()),
+                    }
+                    Ok(out.into())
+                }
+                fn is_partition_head(&self, p: &Bytes) -> bool {
+                    p.len() >= 2 && (!matches!(p[0] & 31, 28 | 29) || p[1] & 0x80 != 0)
+                }
+            }
+        }
+    }
+}
+pub mod sansio {
+    pub trait Protocol {}
+}
+pub mod shared {
+    use super::*;
+    pub enum TransportProtocol {
+        UDP,
+    }
+    pub struct TransportContext {
+        pub local_addr: SocketAddr,
+        pub peer_addr: SocketAddr,
+        pub ecn: Option<()>,
+        pub transport_protocol: TransportProtocol,
+    }
+    pub struct TaggedBytesMut {
+        pub now: Instant,
+        pub transport: TransportContext,
+        pub message: BytesMut,
+    }
+}
+pub mod data_channel {
+    pub type RTCDataChannelId = u16;
+}
+pub mod media_stream {
+    pub type MediaStreamTrackId = String;
+}
+pub mod rtp_transceiver {
+    pub type RTCRtpReceiverId = u32;
+    pub mod rtp_sender {
+        #[derive(PartialEq)]
+        pub enum RtpCodecKind {
+            Audio,
+            Video,
+        }
+    }
+}
+pub mod statistics {
+    pub enum StatsSelector {
+        None,
+    }
+    pub mod stats {
+        pub enum RTCStatsType {
+            RemoteOutboundRTP,
+        }
+    }
+    pub mod report {
+        pub struct RemoteOutbound {
+            pub reports_sent: u64,
+        }
+        pub enum RTCStatsReportEntry {
+            RemoteOutboundRtp(RemoteOutbound),
+            Other,
+        }
+    }
+}
+pub mod peer_connection {
+    pub mod state {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum RTCPeerConnectionState {
+            New,
+            Connected,
+            Disconnected,
+            Closed,
+            Failed,
+        }
+    }
+    pub mod transport {
+        #[derive(Default, Clone)]
+        pub struct RTCIceCandidateInit {
+            pub candidate: String,
+        }
+    }
+    pub mod sdp {
+        #[derive(Clone)]
+        pub struct RTCSessionDescription;
+        impl RTCSessionDescription {
+            pub fn answer(_: String) -> Result<Self, std::io::Error> {
+                Ok(Self)
+            }
+        }
+    }
+    pub mod message {
+        use crate::stubs::{Bytes, data_channel::RTCDataChannelId, media_stream::MediaStreamTrackId, rtp};
+        pub struct DataChannelMessage {
+            pub data: Bytes,
+        }
+        pub enum RTCMessage {
+            RtpPacket(MediaStreamTrackId, rtp::Packet),
+            DataChannelMessage(RTCDataChannelId, DataChannelMessage),
+            Other,
+        }
+    }
+    pub mod event {
+        use super::{state::RTCPeerConnectionState, transport::RTCIceCandidateInit};
+        use crate::stubs::{data_channel::RTCDataChannelId, media_stream::MediaStreamTrackId};
+        pub struct Candidate;
+        impl Candidate {
+            pub fn to_json(&self) -> Result<RTCIceCandidateInit, ()> {
+                Ok(RTCIceCandidateInit::default())
+            }
+        }
+        pub struct IceEvent {
+            pub candidate: Candidate,
+        }
+        pub struct IceError {
+            pub address: String,
+            pub port: u16,
+            pub url: String,
+            pub error_code: u16,
+            pub error_text: String,
+        }
+        pub struct OpenTrack {
+            pub track_id: MediaStreamTrackId,
+            pub receiver_id: u32,
+            pub ssrc: u32,
+        }
+        pub enum RTCTrackEvent {
+            OnOpen(OpenTrack),
+            Other,
+        }
+        pub enum RTCDataChannelEvent {
+            OnOpen(RTCDataChannelId),
+            Other,
+        }
+        pub enum RTCPeerConnectionEvent {
+            OnConnectionStateChangeEvent(RTCPeerConnectionState),
+            OnIceCandidateEvent(IceEvent),
+            OnIceCandidateErrorEvent(IceError),
+            OnTrack(RTCTrackEvent),
+            OnDataChannel(RTCDataChannelEvent),
+            Other,
+        }
+    }
+}
+
+// ---- the fake peer ---------------------------------------------------------
+use peer_connection::{event::*, message::RTCMessage, sdp::RTCSessionDescription, transport::RTCIceCandidateInit};
+use rtp_transceiver::rtp_sender::RtpCodecKind;
+
+pub struct Outgoing {
+    pub message: Vec<u8>,
+    pub transport: shared::TransportContext,
+}
+/// "Decrypts" a datagram by parsing its RTP header; RTCP is logged and queued.
+#[derive(Default)]
+pub struct Peer {
+    pub events: VecDeque<RTCPeerConnectionEvent>,
+    pub incoming: VecDeque<RTCMessage>,
+    pub outgoing: VecDeque<Outgoing>,
+    /// Cost of one `handle_read`.
+    pub read_cost: std::time::Duration,
+    pub deadline: Option<Instant>,
+    pub timeouts: Vec<Instant>,
+    pub plis: Vec<Instant>,
+    pub refuse_pli: bool,
+    pub nacked: Vec<u16>,
+}
+pub const VIDEO_SSRC: u32 = 7;
+pub const VIDEO_TRACK: &str = "video";
+
+impl Peer {
+    pub fn handle_read(&mut self, read: shared::TaggedBytesMut) -> Result<()> {
+        let from = Instant::now();
+        while from.elapsed() < self.read_cost {}
+        let d = &read.message[..];
+        if d.len() < 12 {
+            return Ok(());
+        }
+        let header = rtp::Header {
+            marker: d[1] & 128 != 0,
+            payload_type: d[1] & 127,
+            sequence_number: u16::from_be_bytes([d[2], d[3]]),
+            timestamp: u32::from_be_bytes(d[4..8].try_into().unwrap()),
+            ssrc: VIDEO_SSRC,
+            extensions: Vec::new(),
+        };
+        let packet = rtp::Packet { header, payload: Bytes::copy_from_slice(&d[12..]) };
+        self.incoming.push_back(RTCMessage::RtpPacket(VIDEO_TRACK.to_owned(), packet));
+        Ok(())
+    }
+    pub fn poll_read(&mut self) -> Option<RTCMessage> {
+        self.incoming.pop_front()
+    }
+    pub fn poll_event(&mut self) -> Option<RTCPeerConnectionEvent> {
+        self.events.pop_front()
+    }
+    pub fn poll_write(&mut self) -> Option<Outgoing> {
+        self.outgoing.pop_front()
+    }
+    pub fn poll_timeout(&mut self) -> Option<Instant> {
+        self.deadline
+    }
+    pub fn handle_timeout(&mut self, now: Instant) -> Result<()> {
+        self.timeouts.push(now);
+        self.deadline = None;
+        Ok(())
+    }
+    pub fn rtp_receiver(&mut self, _: u32) -> Option<Receiver<'_>> {
+        Some(Receiver(self))
+    }
+    pub fn create_offer(&mut self, _: Option<()>) -> Result<RTCSessionDescription> {
+        Ok(RTCSessionDescription)
+    }
+    pub fn set_local_description(&mut self, _: RTCSessionDescription) -> Result<()> {
+        Ok(())
+    }
+    pub fn set_remote_description(&mut self, _: RTCSessionDescription) -> Result<()> {
+        Ok(())
+    }
+    pub fn add_remote_candidate(&mut self, _: RTCIceCandidateInit) -> Result<()> {
+        Ok(())
+    }
+    pub fn close(&mut self) -> Result<()> {
+        Ok(())
+    }
+    pub fn get_stats(&mut self, _: Instant, _: statistics::StatsSelector) -> Stats {
+        Stats
+    }
+}
+pub struct Receiver<'a>(&'a mut Peer);
+pub struct Track;
+impl Track {
+    pub fn kind(&self) -> RtpCodecKind {
+        RtpCodecKind::Video
+    }
+}
+impl Receiver<'_> {
+    pub fn track(&self) -> Track {
+        Track
+    }
+    pub fn write_rtcp(&mut self, packets: Vec<Box<dyn RtcpPacket>>) -> Result<()> {
+        use payload_feedbacks::picture_loss_indication::PictureLossIndication;
+        use transport_feedbacks::transport_layer_nack::TransportLayerNack;
+        for packet in &packets {
+            let any = (**packet).as_any();
+            let head = if any.is::<PictureLossIndication>() {
+                if self.0.refuse_pli {
+                    return Err(Error("refused".to_owned()));
+                }
+                self.0.plis.push(Instant::now());
+                [0x81, 206]
+            } else if let Some(nack) = any.downcast_ref::<TransportLayerNack>() {
+                for pair in &nack.nacks {
+                    let more = (0..16).filter(|i| pair.lost_packets & (1 << i) != 0);
+                    self.0.nacked.push(pair.packet_id);
+                    self.0.nacked.extend(more.map(|i| pair.packet_id.wrapping_add(i + 1)));
+                }
+                [0x81, 205]
+            } else {
+                continue;
+            };
+            let address = "127.0.0.1:9".parse().unwrap();
+            self.0.outgoing.push_back(Outgoing {
+                message: head.to_vec(),
+                transport: shared::TransportContext {
+                    local_addr: address,
+                    peer_addr: address,
+                    ecn: None,
+                    transport_protocol: shared::TransportProtocol::UDP,
+                },
+            });
+        }
+        Ok(())
+    }
+}
+#[derive(Default)]
+pub struct InboundRtp {
+    pub received_rtp_stream_stats: ReceivedRtp,
+    pub retransmitted_packets_received: u64,
+}
+#[derive(Default)]
+pub struct ReceivedRtp {
+    pub rtp_stream_stats: StreamStats,
+}
+pub struct StreamStats {
+    pub kind: RtpCodecKind,
+}
+impl Default for StreamStats {
+    fn default() -> Self {
+        Self { kind: RtpCodecKind::Video }
+    }
+}
+pub struct TransportStats {
+    pub srtp_cipher: String,
+}
+pub struct Stats;
+impl Stats {
+    pub fn transport(&self) -> Option<TransportStats> {
+        None
+    }
+    pub fn iter_by_type(
+        &self,
+        _: statistics::stats::RTCStatsType,
+    ) -> impl Iterator<Item = &statistics::report::RTCStatsReportEntry> {
+        [].into_iter()
+    }
+    pub fn inbound_rtp_streams(&self) -> impl Iterator<Item = InboundRtp> {
+        [].into_iter()
+    }
+}

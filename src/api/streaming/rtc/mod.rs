@@ -1,5 +1,6 @@
 //! WebRTC utilities shared by streaming providers.
 
+mod edges;
 pub(crate) mod ice;
 pub(crate) mod media;
 pub(crate) mod peer;

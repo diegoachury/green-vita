@@ -9,7 +9,7 @@ use crossbeam_channel::{
     Receiver, SendTimeoutError, Sender, TrySendError, bounded, select_biased, unbounded,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Backlog depth at which an access unit is considered stale and retired into
@@ -109,7 +109,13 @@ pub struct VideoDecodeWorker {
     /// Micro-jb (Step 5): burst-event boost slots + last-event wall ms.
     jb_boost: Arc<AtomicU64>,
     jb_last_event_ms: Arc<AtomicU64>,
+    /// `LOST_IDR | rtp_ts` of an IDR the decode thread could not use. 0 = none.
+    lost_idr: Arc<AtomicU64>,
+    /// Session opt-in: hold back the frames behind a lost IDR.
+    safe_recovery: Arc<AtomicBool>,
 }
+
+const LOST_IDR: u64 = 1 << 32;
 
 /// Micro-jb event feeder: grace parks / damage bursts increment this; the
 /// submit path swaps it to grow the bank's admission boost (Step 5).
@@ -157,6 +163,10 @@ impl VideoDecodeWorker {
         // S0 arm 1: Paced mode (depth-scaled pace) for the S0 scheduler matrix.
         let scheduler = Arc::new(DecodeScheduler::new(SchedulerMode::Paced));
         let worker_scheduler = Arc::clone(&scheduler);
+        let lost_idr = Arc::new(AtomicU64::new(0));
+        let worker_lost_idr = Arc::clone(&lost_idr);
+        let safe_recovery = Arc::new(AtomicBool::new(false));
+        let worker_safe_recovery = Arc::clone(&safe_recovery);
 
         std::thread::Builder::new()
             .name("green-vita-video-decode".to_owned())
@@ -173,6 +183,8 @@ impl VideoDecodeWorker {
                     config,
                     worker_direct_output,
                     worker_scheduler,
+                    worker_lost_idr,
+                    worker_safe_recovery,
                 )
             })
             .context("failed to spawn video decode worker")?;
@@ -189,7 +201,23 @@ impl VideoDecodeWorker {
             scheduler,
             jb_boost: Arc::new(AtomicU64::new(0)),
             jb_last_event_ms: Arc::new(AtomicU64::new(0)),
+            lost_idr,
+            safe_recovery,
         })
+    }
+
+    /// RTP timestamp of an IDR that was queued but never decoded, once.
+    pub(crate) fn take_lost_idr(&self) -> Option<u32> {
+        if self.lost_idr.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        let lost = self.lost_idr.swap(0, Ordering::AcqRel);
+        (lost != 0).then_some(lost as u32)
+    }
+
+    /// Session opt-in (xHome Lab). Call before the first RTP packet.
+    pub(crate) fn enable_safe_recovery(&self) {
+        self.safe_recovery.store(true, Ordering::Relaxed);
     }
 
     /// Session opt-in. Call only for xHome before the first RTP packet.
@@ -367,6 +395,8 @@ fn run_decode_loop(
     config: DecoderConfig,
     direct_output: Arc<DirectVideoOutput>,
     scheduler: Arc<DecodeScheduler>,
+    lost_idr: Arc<AtomicU64>,
+    safe_recovery: Arc<AtomicBool>,
 ) {
     use std::thread::sleep;
     // 13 ms DisplayClocked pace is the f1bf114 known-good default,
@@ -389,6 +419,7 @@ fn run_decode_loop(
     // 0.5.28 gap decay: last park after warm-up / last gap change.
     let mut last_gap_park: Option<Instant> = None;
     let mut last_gap_change = Instant::now();
+    let mut orphans = crate::pipeline::recovery::idr_orphans::Orphans::default();
 
     loop {
         select_biased! {
@@ -406,7 +437,26 @@ fn run_decode_loop(
                 if access_unit.generation != generation.load(Ordering::Acquire) {
                     continue;
                 }
+                let safe = safe_recovery.load(Ordering::Relaxed);
+                if orphans.skip(safe, access_unit.generation, access_unit.is_idr) {
+                    metrics::METRICS.au_orphaned.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
                 let loop_started_at = Instant::now();
+                let (idr, queued_in) = (access_unit.is_idr.then_some(access_unit.rtp_ts), access_unit.generation);
+                // An IDR neither decoded nor superseded: the stream still
+                // depends on it.
+                let mut note_idr = |status: Option<DecodeStatus>| {
+                    if let Some(rtp_ts) = idr
+                        && safe
+                        && queued_in == generation.load(Ordering::Acquire)
+                    {
+                        orphans.idr(queued_in, status.is_some());
+                        if status.is_none() {
+                            lost_idr.store(LOST_IDR | u64::from(rtp_ts), Ordering::Release);
+                        }
+                    }
+                };
                 let mode = drain::DECODER_DRAIN.load(Ordering::Relaxed);
                 if mode != policy.mode() {
                     policy = DrainPolicy::new(mode);
@@ -446,6 +496,7 @@ fn run_decode_loop(
                         true,
                         drain_method,
                     );
+                    note_idr(report.status);
                     let drained = observe_decode(&mut policy, &report, &mut logged_depth);
                     if drained {
                         slow_frames = drain::POST_DRAIN_SLOW_FRAMES;
@@ -561,6 +612,7 @@ fn run_decode_loop(
                 };
                 if retire && scratch.is_none() {
                     // Renderer has not registered its textures yet.
+                    note_idr(None);
                     metrics::METRICS.skipped.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
@@ -577,6 +629,7 @@ fn run_decode_loop(
                     false,
                     drain_method,
                 );
+                note_idr(report.status);
                 observe_decode(&mut policy, &report, &mut logged_depth);
                 // 0.5.47: a call that already used up the B4 pace budget is
                 // paced by the hardware itself (low-delay mode: ~13 ms per
@@ -784,6 +837,7 @@ fn decode_queued_access_unit(
                 // 0.5.45: received -> on screen for the picture actually
                 // shown (its own AU's origin, decoder-held time included).
                 if let Some(origin) = decoder.as_ref().and_then(|d| d.last_output_origin()) {
+                    crate::pipeline::recovery::repair::published(origin, presented_at);
                     let shown_age_us =
                         presented_at.saturating_duration_since(origin).as_micros() as u64;
                     metrics::METRICS.shown_age_us.store(shown_age_us, Ordering::Relaxed);
@@ -801,6 +855,10 @@ fn decode_queued_access_unit(
             } else {
                 metrics::METRICS.decoded.fetch_add(1, Ordering::Relaxed);
                 let (texture_index, generation) = direct_target.publish();
+                // Handed to the renderer, which shows it in its next loop.
+                if let Some(origin) = decoder.as_ref().and_then(|d| d.last_output_origin()) {
+                    crate::pipeline::recovery::repair::published(origin, Instant::now());
+                }
                 let pipeline_age_us = access_unit.queued_at.elapsed().as_micros() as u64;
                 metrics::METRICS
                     .pipeline_age_us

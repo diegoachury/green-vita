@@ -64,6 +64,7 @@ video_metrics! {
     gauge last_present_us: AtomicU64 => u64 = 0;
     counter present_gap_max_us: AtomicU64 => u64 = 0;
     counter present_gap_100ms: AtomicU64 => u64 = 0;
+    counter present_gap_250ms: AtomicU64 => u64 = 0;
     counter replaced: AtomicU64 => u64 = 0;
     counter queue_full: AtomicU64 => u64 = 0;
     counter resyncs: AtomicU64 => u64 = 0;
@@ -161,6 +162,25 @@ video_metrics! {
     counter rx_batch_max_us: AtomicU64 => u64 = 0;
     counter rx_batch_max_packets: AtomicU64 => u64 = 0;
     counter rx_batch_yields: AtomicU64 => u64 = 0;
+    /// Longest `transport.flush().await`, in every pump.
+    counter send_flush_max_us: AtomicU64 => u64 = 0;
+    /// Longest full media pass. Input-only returns are not passes.
+    counter media_pass_max_us: AtomicU64 => u64 = 0;
+    /// Socket arrival of the packet that completed a frame -> decode queue.
+    counter au_wait_max_us: AtomicU64 => u64 = 0;
+    counter au_wait_n: AtomicU64 => u64 = 0;
+    counter au_wait_over_16ms: AtomicU64 => u64 = 0;
+    /// Safe recovery: frames not decoded because their IDR was lost.
+    counter au_orphaned: AtomicU64 => u64 = 0;
+    /// PLI handed to the WebRTC engine, refused by it, and sent by the socket.
+    counter pli_queued: AtomicU64 => u64 = 0;
+    counter pli_failed: AtomicU64 => u64 = 0;
+    counter pli_sent: AtomicU64 => u64 = 0;
+    /// Of `pli_queued` + `pli_failed`, asked for by the safe-recovery retry.
+    counter pli_retry: AtomicU64 => u64 = 0;
+    /// Button states sent although a newer sample had replaced them / given up.
+    counter input_edges_kept: AtomicU64 => u64 = 0;
+    counter input_edges_lost: AtomicU64 => u64 = 0;
     /// 0.5.12: latency probe result (press -> reaction AU complete, ms) that
     /// landed in this second; 0 = none.
     counter probe_ms: AtomicU64 => u64 = 0;
@@ -203,9 +223,25 @@ video_metrics! {
 /// Count completed gaps at the same two publication sites as presented.
 /// The last timestamp survives CSV drains and is cleared at session startup.
 pub(crate) fn presented(at: std::time::Instant) {
+    presented_us(present_clock_us(at));
+}
+
+fn present_clock_us(at: std::time::Instant) -> u64 {
     static EPOCH: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
-    let us = at.saturating_duration_since(*EPOCH).as_micros() as u64 + 1;
-    presented_us(us);
+    at.saturating_duration_since(*EPOCH).as_micros() as u64 + 1
+}
+
+/// Time since the last picture: a gap that has not ended yet is in no other
+/// column. 0 before the first picture.
+pub(crate) fn present_open_gap_us(now: std::time::Instant) -> u64 {
+    open_gap_us(present_clock_us(now))
+}
+
+fn open_gap_us(now: u64) -> u64 {
+    match METRICS.last_present_us.load(Ordering::Relaxed) {
+        0 => 0,
+        last => now.saturating_sub(last),
+    }
 }
 
 fn presented_us(us: u64) {
@@ -216,6 +252,9 @@ fn presented_us(us: u64) {
         METRICS.present_gap_max_us.fetch_max(gap, Ordering::Relaxed);
         if gap >= 100_000 {
             METRICS.present_gap_100ms.fetch_add(1, Ordering::Relaxed);
+        }
+        if gap >= 250_000 {
+            METRICS.present_gap_250ms.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -320,7 +359,15 @@ fn presentation_across_intervals_and_sessions() {
     assert_eq!(row.present_gap_max_us, 100_000);
     assert_eq!(row.present_gap_100ms, 1);
     assert_eq!(drain_metrics().present_gap_max_us, 0);
+    presented_us(5_466_000);
+    presented_us(5_715_999);
+    let row = drain_metrics();
+    assert_eq!((row.present_gap_100ms, row.present_gap_250ms), (2, 1));
+    // A freeze that lasts for several rows is visible before it ends.
+    assert_eq!(open_gap_us(7_715_999), 2_000_000);
+    assert_eq!(drain_metrics().present_gap_250ms, 0);
     reset_session_metrics();
+    assert_eq!(open_gap_us(9_000_000), 0);
     presented_us(50_000_000);
     assert_eq!(drain_metrics().present_gap_max_us, 0);
     reset_session_metrics();

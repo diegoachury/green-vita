@@ -5,6 +5,7 @@ use crate::api::streaming::rtc::twcc::recorder::Recorder;
 use crate::pipeline::clock::queue_delay::QueueDelayEstimator;
 use crate::pipeline::clock::send_time::SendTimeUnwrapper;
 use crate::pipeline::media::assembler::{AccessUnitAssembler, AssemblyOutcome};
+use crate::pipeline::recovery::repair::Origin;
 use std::sync::LazyLock;
 use bytes::Bytes;
 use h264_reader::annexb::AnnexBReader;
@@ -141,11 +142,20 @@ pub(crate) struct VideoRtp {
     /// 8a shadow (§3): the new AccessUnitAssembler fed every packet in
     /// parallel with the legacy path. Never authoritative.
     shadow: AccessUnitAssembler,
+    /// Opt-in (xHome Lab): an incident ends when the decode queue takes an
+    /// IDR, not when one arrives.
+    safe_recovery: bool,
+    clock: crate::pipeline::media_clock::MediaClock,
+    pub(super) repairs: crate::pipeline::recovery::repair::Episodes,
+    /// RTP timestamp of the last IDR the decode queue took.
+    admitted_idr: Option<u32>,
+    /// Packet being processed: its RTP timestamp and socket arrival (RX_CLOCK).
+    completing: Option<(u32, u64)>,
 }
 
 /// 8b (STAGE8-REDO-SPEC §6.1): a completed AU handed to `finish_au`.
 struct ResolvedAu {
-    data: Bytes,
+    data: Vec<u8>,
     marker_sequence: u16,
     timestamp: u32,
     first_packet_at: Instant,
@@ -186,6 +196,31 @@ impl VideoRtp {
             pending_nacks: Vec::new(),
             nack_clock: Default::default(),
             shadow: AccessUnitAssembler::new(),
+            safe_recovery: false,
+            clock: Default::default(),
+            repairs: crate::pipeline::recovery::repair::Episodes::new(),
+            admitted_idr: None,
+            completing: None,
+        }
+    }
+
+    /// Lab experiments of this session. Call before the first packet.
+    pub(super) fn configure(&mut self, safe_recovery: bool, arrival_deadlines: bool) {
+        self.safe_recovery = safe_recovery;
+        self.clock = crate::pipeline::media_clock::MediaClock::new(arrival_deadlines);
+    }
+
+    /// The picture is frozen or predicts from a lost reference, and the decode
+    /// queue has not taken the IDR that repairs it.
+    pub(super) fn recovery_open(&self) -> bool {
+        self.waiting_for_keyframe || self.stale_since.is_some()
+    }
+
+    /// Times an episode (metrics only).
+    pub(super) fn open_repair(&mut self, origin: crate::pipeline::recovery::repair::Origin) {
+        use crate::pipeline::recovery::{note, Kind};
+        if self.repairs.open(origin, Instant::now()) {
+            note(Kind::RepairOpen, 0, origin as u32);
         }
     }
 
@@ -194,7 +229,24 @@ impl VideoRtp {
     }
 
     pub(super) fn wait_for_keyframe(&mut self) {
+        self.open_repair(Origin::Decoder);
         self.waiting_for_keyframe = true;
+    }
+
+    /// The decode thread could not use an IDR it had taken (safe recovery
+    /// only). True when it is still the IDR the stream depends on.
+    pub(super) fn idr_lost(&mut self, worker: &VideoDecodeWorker, timestamp: u32) -> bool {
+        if !self.safe_recovery || self.admitted_idr != Some(timestamp) {
+            return false;
+        }
+        self.admitted_idr = None;
+        // What is queued behind it has no reference.
+        worker.begin_resync();
+        self.wait_for_keyframe();
+        self.pli_idr_pending_at.get_or_insert_with(Instant::now);
+        crate::pipeline::recovery::note(crate::pipeline::recovery::Kind::IdLost, timestamp, 0);
+        crate::api::streaming::rtc::session::KEYFRAME_URGENT.store(true, Ordering::Relaxed);
+        true
     }
 
     pub(crate) fn receive(
@@ -233,7 +285,7 @@ impl VideoRtp {
         // (duplicates must not disturb stream stats — 0.2.5 proven semantics).
         if crate::api::streaming::rtc::media::is_negotiated_rtx_pt(packet.header.payload_type)
         {
-            return self.receive_rtx(worker, packet, keyframe_requested);
+            return self.receive_rtx(worker, packet, keyframe_requested, arrival, now_us);
         }
         self.nack_clock.on_packet(
             packet.header.sequence_number,
@@ -274,8 +326,9 @@ impl VideoRtp {
         // through handle_outcome. Queued outcomes drain before the direct
         // one: an older AU forced out by this packet's newer timestamp
         // resolves BEFORE the AU this packet completes.
-        let shadow_now = SHADOW_CLOCK.elapsed().as_micros() as u64;
+        let shadow_now = self.packet_time(arrival, now_us, packet_timestamp);
         let late_before = self.shadow.late_after_resolve();
+        self.resolve_due(shadow_now, worker, keyframe_requested, &mut stats, &mut frame_was_damaged);
         let direct = self.shadow.push(
             packet.header.sequence_number,
             packet_timestamp,
@@ -312,6 +365,7 @@ impl VideoRtp {
         if !nack_ranges.is_empty() {
             self.queue_nacks(nack_ranges);
         }
+        self.settle(packet.header.sequence_number);
         // Rule-4 phantom-guard drops (§11) mirrored into METRICS for the
         // 8a-v2 gate report.
         let late_delta = self.shadow.late_after_resolve() - late_before;
@@ -525,16 +579,13 @@ impl VideoRtp {
         // Capture complete Xbox frames before the device's decode queue.
         if self.recording.video(au.timestamp, unit.has_idr, unit.resolution, &data) {
             *keyframe_requested = true;
-        }
-        let mut pli_wait_ms = None;
-        if let Some(pending_at) = self.pli_idr_pending_at.filter(|_| unit.has_idr) {
-            let elapsed_ms = pending_at.elapsed().as_millis() as u64;
-            METRICS.pli_idr_ms_last.store(elapsed_ms, Ordering::Relaxed);
-            METRICS.pli_idr_ms_max.fetch_max(elapsed_ms, Ordering::Relaxed);
-            self.pli_idr_pending_at = None;
-            pli_wait_ms = Some(elapsed_ms);
+            self.open_repair(Origin::Start);
         }
         if unit.has_idr {
+            let pli_wait_ms = self.pli_idr_pending_at.map(|at| at.elapsed().as_millis() as u64);
+            if !self.safe_recovery {
+                self.end_incident();
+            }
             // 0.5.24: the console's IDR spacing decides how long a freeze
             // waiting for one lasts; log it per IDR.
             let now = Instant::now();
@@ -547,11 +598,7 @@ impl VideoRtp {
                 format!("idr: since_prev_ms={since_prev:?} pli_wait_ms={pli_wait_ms:?}")
             });
         }
-        if unit.has_idr {
-            // A complete IDR resets the reference chain: episode over.
-            self.stale_since = None;
-            self.stale_last_ask = None;
-        } else if self.stale_since.is_some() {
+        if !unit.has_idr && self.stale_since.is_some() {
             // Still predicting from a tainted reference: re-ask if due.
             self.taint_reference_chain(keyframe_requested);
         }
@@ -566,6 +613,10 @@ impl VideoRtp {
                 unit.resolution, STREAM_WIDTH, STREAM_HEIGHT
             );
             self.stream_too_large = true;
+            self.open_repair(Origin::Decoder);
+            if unit.has_idr {
+                note(Kind::IdIncompatible, au.timestamp, unit.resolution.map_or(0, |(w, _)| w));
+            }
             // Flush queued decoder work once, then wait for a compatible IDR instead of feeding
             // frames that the Vita hardware cannot decode.
             *keyframe_requested = true;
@@ -596,8 +647,10 @@ impl VideoRtp {
                 stats.dropped = stats.dropped.saturating_add(1);
                 return stats;
             }
-            self.waiting_for_keyframe = false;
-            self.damage_score = 0;
+            if !self.safe_recovery {
+                self.waiting_for_keyframe = false;
+                self.damage_score = 0;
+            }
         } else if !frame_was_damaged {
             self.damage_score = self.damage_score.saturating_sub(1);
         }
@@ -618,16 +671,126 @@ impl VideoRtp {
                 .idr_bytes
                 .fetch_add(data.len() as u64, Ordering::Relaxed);
         }
-        let accepted = worker.submit_access_unit(au.timestamp, data.to_vec(), self.source_frame_duration_us, unit.has_idr);
+        if let Some((_, at)) = self.completing.filter(|(timestamp, _)| *timestamp == au.timestamp) {
+            // Socket arrival of the packet that completed it -> here.
+            let wait_us = (RX_CLOCK.elapsed().as_micros() as u64).saturating_sub(at);
+            METRICS.au_wait_n.fetch_add(1, Ordering::Relaxed);
+            METRICS.au_wait_max_us.fetch_max(wait_us, Ordering::Relaxed);
+            if wait_us >= 16_667 {
+                METRICS.au_wait_over_16ms.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let submitted_at = Instant::now();
+        if unit.has_idr {
+            self.repairs.submitting(submitted_at);
+        }
+        // Moved, not copied: the recorder above keeps its own copy.
+        let accepted = worker.submit_access_unit(au.timestamp, data, self.source_frame_duration_us, unit.has_idr);
         if !accepted || unit.has_idr {
             let kind = if accepted { Kind::IdQueued } else if unit.has_idr { Kind::IdRejected } else { Kind::Rejected };
             note(kind, au.timestamp, METRICS.jb_depth.load(Ordering::Relaxed) as u32);
         }
+        if unit.has_idr && accepted {
+            self.repairs.admitted(submitted_at);
+            self.admitted_idr = Some(au.timestamp);
+            if self.safe_recovery {
+                self.end_incident();
+                if std::mem::take(&mut self.waiting_for_keyframe) {
+                    self.damage_score = 0;
+                }
+            }
+        } else if unit.has_idr {
+            self.repairs.refused();
+        }
         if !accepted {
             stats.dropped = stats.dropped.saturating_add(1);
-            self.on_decode_queue_overflow(worker, keyframe_requested);
+            self.open_repair(Origin::Queue);
+            if self.safe_recovery && unit.has_idr {
+                self.on_idr_refused(keyframe_requested);
+            } else {
+                self.on_decode_queue_overflow(worker, keyframe_requested);
+            }
         }
         stats
+    }
+
+    /// The reference chain is whole again: close the staleness episode and
+    /// report how long its keyframe took.
+    fn end_incident(&mut self) {
+        if let Some(pending_at) = self.pli_idr_pending_at.take() {
+            let elapsed_ms = pending_at.elapsed().as_millis() as u64;
+            METRICS.pli_idr_ms_last.store(elapsed_ms, Ordering::Relaxed);
+            METRICS.pli_idr_ms_max.fetch_max(elapsed_ms, Ordering::Relaxed);
+        }
+        self.stale_since = None;
+        self.stale_last_ask = None;
+    }
+
+    /// Safe recovery: the queue refused an IDR. The frames behind it predict
+    /// from it, so hold them back until another IDR gets in. Frames already
+    /// queued are older and still decode. Its arrival restarted the gate's
+    /// holdoff and voided a held request, so this always asks again.
+    fn on_idr_refused(&mut self, keyframe_requested: &mut bool) {
+        if !std::mem::replace(&mut self.waiting_for_keyframe, true) {
+            METRICS.overflow_freezes.fetch_add(1, Ordering::Relaxed);
+        }
+        self.pli_idr_pending_at.get_or_insert_with(Instant::now);
+        crate::api::streaming::rtc::session::KEYFRAME_URGENT.store(true, Ordering::Relaxed);
+        *keyframe_requested = true;
+    }
+
+    /// Deadline clock (SHADOW_CLOCK µs) for a packet about to enter the
+    /// assembler, and the arrival that `au_wait_*` measures from.
+    fn packet_time(&mut self, arrival: Option<u64>, now_us: u64, timestamp: u32) -> u64 {
+        self.completing = arrival.map(|at| (timestamp, at));
+        let media = self.clock.packet(arrival, now_us);
+        if self.clock.enabled() { shadow_us(media) } else { SHADOW_CLOCK.elapsed().as_micros() as u64 }
+    }
+
+    /// Arrival deadlines: act on each one that fell before `until`, at its own
+    /// time, before the packet received at `until` is added.
+    fn resolve_due(
+        &mut self,
+        until: u64,
+        worker: &VideoDecodeWorker,
+        keyframe_requested: &mut bool,
+        stats: &mut VideoSampleStats,
+        frame_was_damaged: &mut bool,
+    ) {
+        if !self.clock.enabled() {
+            return;
+        }
+        while let Some(due) = self.shadow.next_due(until) {
+            if let Some(outcome) = self.shadow.flush_due(due) {
+                self.handle_outcome(outcome, true, worker, keyframe_requested, stats, frame_was_damaged);
+            }
+            while let Some(outcome) = self.shadow.poll_outcome() {
+                self.handle_outcome(outcome, false, worker, keyframe_requested, stats, frame_was_damaged);
+            }
+        }
+    }
+
+    /// End of one packet. With arrival deadlines a hole can be reported while
+    /// its packet is next in the FIFO: do not ask for what has arrived.
+    fn settle(&mut self, sequence: u16) {
+        self.completing = None;
+        if !self.clock.enabled() || self.pending_nacks.is_empty() {
+            return;
+        }
+        let mut left = Vec::with_capacity(self.pending_nacks.len() + 1);
+        for (start, end) in self.pending_nacks.drain(..) {
+            if sequence.wrapping_sub(start) > end.wrapping_sub(start) {
+                left.push((start, end));
+                continue;
+            }
+            if sequence != start {
+                left.push((start, sequence.wrapping_sub(1)));
+            }
+            if sequence != end {
+                left.push((sequence.wrapping_add(1), end));
+            }
+        }
+        self.pending_nacks = left;
     }
 
     /// A decode-queue overflow dropped an AU: the reference chain is broken
@@ -721,7 +884,7 @@ impl VideoRtp {
         match outcome {
             AssemblyOutcome::Complete(desc) => {
                 let au = ResolvedAu {
-                    data: bytes::Bytes::from(desc.data),
+                    data: desc.data,
                     marker_sequence: desc.last_seq,
                     timestamp: desc.rtp_ts,
                     first_packet_at: *SHADOW_CLOCK
@@ -746,8 +909,14 @@ impl VideoRtp {
                 // 2026-12-13: every unrepaired AU taints the chain; ask for a
                 // keyframe once per episode instead of waiting for the
                 // damage_score threshold or the 30 s console IDR.
+                self.open_repair(Origin::Damage);
                 self.taint_reference_chain(keyframe_requested);
                 self.record_damage(worker);
+                if self.safe_recovery && desc.is_idr {
+                    // The frames behind it predict from this lost IDR.
+                    self.waiting_for_keyframe = true;
+                    crate::api::streaming::rtc::session::KEYFRAME_URGENT.store(true, Ordering::Relaxed);
+                }
                 *frame_was_damaged = true;
                 stats.dropped = stats.dropped.saturating_add(1);
                 // §11.4 re-gate counters: Damaged clause splits (multi-clause
@@ -770,6 +939,7 @@ impl VideoRtp {
                 // Discarded AU = lost AU for the reference chain; open (or
                 // continue) a staleness episode so it is timed and re-asked
                 // until an IDR arrives.
+                self.open_repair(Origin::Damage);
                 self.taint_reference_chain(keyframe_requested);
                 self.record_damage(worker);
                 stats.dropped = stats.dropped.saturating_add(1);
@@ -820,9 +990,22 @@ impl VideoRtp {
         worker: &VideoDecodeWorker,
         keyframe_requested: &mut bool,
         stats: &mut VideoSampleStats,
+        seen_us: u64,
     ) {
-        let now = SHADOW_CLOCK.elapsed().as_micros() as u64;
         let mut frame_was_damaged = false;
+        let now = if self.clock.enabled() {
+            // Datagrams still in the FIFO may hold the repair: stop the clock at
+            // the last one read. `seen_us` is "now" when the FIFO is empty.
+            let now = shadow_us(self.clock.idle(seen_us, RX_CLOCK.elapsed().as_micros() as u64));
+            self.resolve_due(now, worker, keyframe_requested, stats, &mut frame_was_damaged);
+            let ranges = self.shadow.take_nack_ranges();
+            if !ranges.is_empty() {
+                self.queue_nacks(ranges);
+            }
+            now
+        } else {
+            SHADOW_CLOCK.elapsed().as_micros() as u64
+        };
         if let Some(outcome) = self.shadow.flush_due(now) {
             self.handle_outcome(
                 outcome, true, worker, keyframe_requested, stats,
@@ -898,6 +1081,8 @@ impl VideoRtp {
         worker: &VideoDecodeWorker,
         packet: Packet,
         keyframe_requested: &mut bool,
+        arrival: Option<u64>,
+        now_us: u64,
     ) -> VideoSampleStats {
         let mut stats = VideoSampleStats::default();
         let mut frame_was_damaged = false;
@@ -917,7 +1102,8 @@ impl VideoRtp {
         unwrapped.header.sequence_number = original_seq;
         unwrapped.payload = Bytes::copy_from_slice(&unwrapped.payload[2..]);
         let packet_timestamp = unwrapped.header.timestamp;
-        let shadow_now = SHADOW_CLOCK.elapsed().as_micros() as u64;
+        let shadow_now = self.packet_time(arrival, now_us, packet_timestamp);
+        self.resolve_due(shadow_now, worker, keyframe_requested, &mut stats, &mut frame_was_damaged);
         // --- authority block: keep in sync with receive() ---
         let direct = self.shadow.push(
             unwrapped.header.sequence_number,
@@ -957,6 +1143,7 @@ impl VideoRtp {
         if !ranges.is_empty() {
             self.queue_nacks(ranges);
         }
+        self.settle(original_seq);
         stats
     }
 
@@ -1136,8 +1323,10 @@ fn inspect_h264_access_unit(data: &[u8]) -> AccessUnitInfo {
 // The comparator never touches pending, worker, keyframe_requested or stats.
 // ---------------------------------------------------------------------------
 
-/// Monotonic µs clock for the shadow assembler's 12 ms hold window.
-static SHADOW_CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
+/// Monotonic µs clock for the shadow assembler's 12 ms hold window. Same epoch
+/// as RX_CLOCK: started on its own at the first packet *processed*, it would put
+/// every packet already waiting at time 0.
+static SHADOW_CLOCK: LazyLock<Instant> = LazyLock::new(|| *RX_CLOCK);
 
 /// Baseline for `capture_to_arrival_us` (AU-level one-way delay): the
 /// (arrival − media-time) value of the session's first completed AU, in µs on
@@ -1148,6 +1337,13 @@ static DELAY_BASE_US: AtomicI64 = AtomicI64::new(i64::MIN);
 // ---------------------------------------------------------------------------
 /// Single monotonic timeline for UDP capture and the TWCC fallback.
 pub(crate) static RX_CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// RX_CLOCK µs -> SHADOW_CLOCK µs.
+pub(super) fn shadow_us(rx_us: u64) -> u64 {
+    (*RX_CLOCK + std::time::Duration::from_micros(rx_us))
+        .saturating_duration_since(*SHADOW_CLOCK)
+        .as_micros() as u64
+}
 
 #[cfg(test)]
 #[path = "rtp_tests.rs"]

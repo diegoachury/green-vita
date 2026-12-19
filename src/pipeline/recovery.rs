@@ -8,6 +8,14 @@ use std::sync::{
 };
 use std::time::Instant;
 
+// Declared here so `rustc --test src/pipeline/recovery.rs` runs their tests.
+#[path = "idr_orphans.rs"]
+pub(crate) mod idr_orphans;
+#[path = "idr_wait.rs"]
+pub(crate) mod idr_wait;
+#[path = "repair.rs"]
+pub(crate) mod repair;
+
 const LIMIT: usize = 8192;
 const WINDOW_US: u64 = 90_000_000;
 #[derive(Clone, Copy, Debug)]
@@ -20,6 +28,14 @@ pub(crate) enum Kind {
     Cooldown,
     PliQueued,
     PliFailed,
+    /// The PLI above was asked for by `idr_wait`, not by a packet.
+    PliRetry,
+    /// An IDR larger than the decoder accepts. Value: its width.
+    IdIncompatible,
+    /// An admitted IDR the decoder never took (error or no target).
+    IdLost,
+    /// First sign of an episode. Value: `repair::Origin`.
+    RepairOpen,
     Decoded,
     IdDecoded,
     DecodeError,

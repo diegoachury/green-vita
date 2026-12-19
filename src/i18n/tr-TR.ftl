@@ -130,6 +130,7 @@ settings-xhome-auto-sub = Sonraki konsol yayınından itibaren ağ yoğunluğunu
 settings-xhome-adaptive = Auto Balancer · xHome (deneysel)
 settings-xhome-adaptive-sub = Yayının başından itibaren TWCC ile konsoldan bit hızını uyarlamasını ister. Tavan: 5000 kbps veya daha düşükse elle ayarladığınız sınır.
 settings-xhome-lab-sub = Yalnızca sonraki konsol yayınında, 60. ve 120. saniyeler arasında indirmeyi sınırlar. Kesintilere neden olabilir.
+settings-xhome-next-cap-sub = Son konsol yayınından sonra önerildi. Yalnızca bir kez, sonraki yayında kullanmak için açın. Kendi sınırınız değişmez.
 settings-bitrate = Video akışı için üst sınır (değiştirmek için Sol/Sağ). Zayıf Wi-Fi'da görüntü bozuluyorsa düşürün; ekran 960x544, ~5000 kbps üstü az fark yaratır. Sonraki yayından itibaren geçerli.
 settings-repair-window-auto = Kayıp onarımı: Otomatik
 settings-repair-window-off = Kayıp onarımı: Kapalı

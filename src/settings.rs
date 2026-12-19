@@ -203,6 +203,14 @@ pub struct Settings {
     pub xhome_idr_admission: bool,
     /// xHome Lab only. Check for new input during long receive bursts.
     pub xhome_input_priority: bool,
+    /// xHome Lab only. Keep waiting until the decoder really takes an IDR.
+    pub xhome_safe_recovery: bool,
+    /// xHome Lab only. Repair deadlines follow packet arrival, not processing.
+    pub xhome_arrival_deadlines: bool,
+    /// xHome Lab only. Send short button presses that a newer sample replaced.
+    pub xhome_input_edges: bool,
+    /// xHome Lab only. Offer a lower bitrate cap for the next connection.
+    pub xhome_cap_advice: bool,
     /// Shows internal stream/session state on the `Streaming` screen. Off by default.
     pub stream_debug_mode: StreamDebugMode,
     /// Home-console LAN IPv4 override (e.g. "192.168.0.123"). When set, home-stream ICE
@@ -299,6 +307,17 @@ impl Default for GameProfile {
     }
 }
 
+impl Settings {
+    pub fn xhome_experiments(&self) -> crate::pipeline::xhome::Experiments {
+        crate::pipeline::xhome::Experiments {
+            safe_recovery: self.xhome_safe_recovery,
+            arrival_deadlines: self.xhome_arrival_deadlines,
+            input_edges: self.xhome_input_edges,
+            cap_advice: self.xhome_cap_advice,
+        }
+    }
+}
+
 fn bitrate_or_default<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
     use serde::Deserialize;
     Ok(Option::<u32>::deserialize(deserializer)?.unwrap_or(Settings::default().video_bitrate_kbps))
@@ -315,6 +334,10 @@ impl Default for Settings {
             xhome_adaptive: false,
             xhome_idr_admission: false,
             xhome_input_priority: false,
+            xhome_safe_recovery: false,
+            xhome_arrival_deadlines: false,
+            xhome_input_edges: false,
+            xhome_cap_advice: false,
             repair_window: RepairWindow::default(),
             twcc_feedback: TwccFeedback::default(),
             probe_button: 0,
@@ -465,6 +488,23 @@ mod region_bypass_tests {
         assert_eq!(settings.home_console_ip.as_deref(), Some("192.168.0.10"));
         assert!(!settings.xhome_auto_balance && !settings.xhome_adaptive);
         assert_eq!(settings.twcc_feedback, TwccFeedback::Auto);
+        assert_eq!(settings.xhome_experiments(), Default::default());
+    }
+
+    #[test]
+    fn each_lab_experiment_has_its_own_key() {
+        use crate::pipeline::xhome::Experiments;
+        let read = |json: &str| {
+            let settings: Settings = serde_json::from_str(json).unwrap();
+            assert!(!settings.xhome_idr_admission && !settings.xhome_input_priority);
+            settings.xhome_experiments()
+        };
+        let off = Experiments::default();
+        assert_eq!(read("{}"), off);
+        assert_eq!(read(r#"{"xhome_safe_recovery":true}"#), Experiments { safe_recovery: true, ..off });
+        assert_eq!(read(r#"{"xhome_arrival_deadlines":true}"#), Experiments { arrival_deadlines: true, ..off });
+        assert_eq!(read(r#"{"xhome_input_edges":true}"#), Experiments { input_edges: true, ..off });
+        assert_eq!(read(r#"{"xhome_cap_advice":true}"#), Experiments { cap_advice: true, ..off });
     }
 
     #[test]

@@ -185,6 +185,7 @@ struct VideoStats {
 pub(crate) struct VideoReceiver {
     balancer: Option<crate::pipeline::auto_balancer::Balancer>,
     quality: crate::api::streaming::VideoQuality,
+    advisor: Option<crate::pipeline::next_cap::Advisor>,
     link: Arc<super::transport::LinkStats>,
     warmup_rows: u8,
     track_id: Option<MediaStreamTrackId>,
@@ -211,8 +212,21 @@ impl VideoReceiver {
         link: Arc<super::transport::LinkStats>,
     ) -> Result<Self> {
         let decoder = VideoDecodeWorker::spawn(config, direct_output)?;
+        if quality.safe_recovery {
+            decoder.enable_safe_recovery();
+        }
+        let mut rtp = rtp::VideoRtp::new();
+        rtp.configure(quality.safe_recovery, quality.arrival_deadlines);
+        use crate::pipeline::next_cap;
+        let advisor = quality.cap_advice.then(|| {
+            next_cap::Advisor::new(quality.advice_ceiling, quality.cap_kbps)
+        });
+        if let Some(advisor) = &advisor {
+            next_cap::publish(advisor.suggestion());
+        }
         Ok(Self {
             quality,
+            advisor,
             link,
             warmup_rows: 5,
             balancer: quality.observe.then(|| {
@@ -221,7 +235,7 @@ impl VideoReceiver {
             track_id: None,
             receiver_id: None,
             ssrc: None,
-            rtp: rtp::VideoRtp::new(),
+            rtp,
             decoder,
             latest_frame: None,
             next_frame_id: 0,
@@ -283,13 +297,14 @@ impl VideoReceiver {
         }
     }
 
-    pub(crate) fn drain_decoder(&mut self, keyframe_requested: &mut bool) {
+    /// `seen_us`: every datagram received before this RX_CLOCK time was read.
+    pub(crate) fn drain_decoder(&mut self, keyframe_requested: &mut bool, seen_us: u64) {
         // Expire grace-held packets on the pump tick so a burst followed by silence
         // (static screen) cannot strand them waiting for a newer packet to arrive.
         {
             let mut expired_stats = rtp_stats_scratch();
             self.rtp
-                .flush_expired(&self.decoder, keyframe_requested, &mut expired_stats);
+                .flush_expired(&self.decoder, keyframe_requested, &mut expired_stats, seen_us);
             self.stats.dropped = self
                 .stats
                 .dropped
@@ -320,6 +335,13 @@ impl VideoReceiver {
             self.stats.decode_errors = self.stats.decode_errors.saturating_add(decode_errors);
             self.decoder.reset_decoder();
             self.rtp.wait_for_keyframe();
+        }
+        // `latest_result` holds one result, so a later frame can hide the error
+        // of an IDR; an IDR skipped for lack of a target reports none at all.
+        if let Some(timestamp) = self.decoder.take_lost_idr()
+            && self.rtp.idr_lost(&self.decoder, timestamp)
+        {
+            *keyframe_requested = true;
         }
     }
 
@@ -609,12 +631,36 @@ impl VideoReceiver {
             }))
         });
 
+        let repair = self.rtp.repairs.drain(now);
+        // Suggests a cap for the next connection, to be accepted by the player.
+        let cap_advice_kbps = self.advisor.as_mut().map_or(0, |advisor| {
+            use crate::pipeline::next_cap;
+            let suggested = advisor.observe(valid.then_some(next_cap::Row {
+                queue_peak_us: snapshot.q_us_max,
+                dam_holes: snapshot.dam_holes,
+                process_delay_us: timing.local_max_us,
+                rx_gap_us: snapshot.rx_gap_max_us,
+                video_kbps: snapshot.video_bandwidth_kbps,
+                troubled: snapshot.queue_full > 0
+                    || repair.open_mask != 0
+                    || repair.opened.iter().any(|n| *n > 0)
+                    || self.rtp.recovery_open(),
+            }));
+            next_cap::publish(suggested);
+            suggested.unwrap_or(0)
+        });
+
         // Build receiver-level extras for the CSV row.
         let extras = crate::streaming::video::metrics_log::RowExtras {
             auto_valid: u64::from(valid && self.quality.observe),
             auto_active: u64::from(self.quality.active),
             idr_admission: self.quality.idr_admission,
             input_priority: self.quality.input_priority,
+            lab: self.quality.experiments(),
+            repair,
+            rec: self.rtp.recording.feed.take_stats(),
+            present_open_gap_us: crate::streaming::video::metrics::present_open_gap_us(now),
+            cap_advice_kbps,
             auto_observe: u64::from(self.quality.observe),
             stamp_matched: timing.matched,
             stamp_missed: timing.missed,

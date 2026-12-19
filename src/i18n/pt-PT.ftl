@@ -130,6 +130,7 @@ settings-xhome-auto-sub = Na próxima transmissão da consola, grava o congestio
 settings-xhome-adaptive = Auto Balancer · xHome (experimental)
 settings-xhome-adaptive-sub = Pede à consola que adapte o débito através de TWCC desde o início da transmissão. Teto: 5000 kbps ou o seu limite manual, se for inferior.
 settings-xhome-lab-sub = Limita a transferência apenas na próxima transmissão da consola, entre os segundos 60 e 120. Pode causar cortes.
+settings-xhome-next-cap-sub = Sugerido após a última transmissão da consola. Ative para usar uma única vez, na próxima. O seu limite manual não muda.
 settings-bitrate = Limite máximo do vídeo (Esquerda/Direita para alterar). Baixe-o se a imagem falhar num Wi-Fi fraco; o ecrã tem 960x544, acima de ~5000 kbps ganha-se pouco. Aplica-se no próximo stream.
 settings-repair-window-auto = Reparação de perdas: Auto
 settings-repair-window-off = Reparação de perdas: Desligada

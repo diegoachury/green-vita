@@ -130,6 +130,7 @@ settings-xhome-auto-sub = 从下次主机串流开始，将网络拥塞和建议
 settings-xhome-adaptive = Auto Balancer · xHome (实验性)
 settings-xhome-adaptive-sub = 从串流开始时通过 TWCC 请求主机调整码率。上限为 5000 kbps；如果手动上限更低，则以手动上限为准。
 settings-xhome-lab-sub = 仅在下次主机串流的第 60 至 120 秒限制下载速度。可能导致中断。
+settings-xhome-next-cap-sub = 根据上次主机串流给出的建议。开启后仅在下次主机串流中使用一次。您的手动上限不会改变。
 settings-bitrate = 视频串流的上限（左/右更改）。弱 Wi-Fi 下画面破碎时请调低；屏幕为 960x544，高于约 5000 kbps 提升不大。从下一次串流起生效。
 settings-repair-window-auto = 丢包修复：自动
 settings-repair-window-off = 丢包修复：关闭

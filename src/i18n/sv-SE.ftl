@@ -130,6 +130,7 @@ settings-xhome-auto-sub = Loggar nätbelastning och föreslagen bithastighet i m
 settings-xhome-adaptive = Auto Balancer · xHome (experimentellt)
 settings-xhome-adaptive-sub = Ber konsolen att anpassa bithastigheten via TWCC från strömmens start. Tak: 5000 kbit/s eller din manuella gräns om den är lägre.
 settings-xhome-lab-sub = Begränsar nedladdningen endast i nästa konsolström, mellan sekund 60 och 120. Kan orsaka avbrott.
+settings-xhome-next-cap-sub = Förslag efter den senaste konsolströmmen. Slå på för att använda det en gång, i nästa. Din egen gräns ändras inte.
 settings-bitrate = Övre gräns för videoströmmen (Vänster/Höger för att ändra). Sänk den om bilden bryts upp på svagt wifi; skärmen är 960x544, över ~5000 kbit/s ger lite. Gäller från nästa stream.
 settings-repair-window-auto = Förlustreparation: Auto
 settings-repair-window-off = Förlustreparation: Av

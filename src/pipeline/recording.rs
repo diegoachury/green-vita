@@ -5,13 +5,17 @@ use std::{
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::*},
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+#[path = "recording_stats.rs"]
+mod stats;
+pub(crate) use stats::Window;
 
 const DIRECTORY: &str = "ux0:data/greenvita-lab/recordings";
 // 60 video + 50 audio packets/s. The old 96 slots stopped recording
@@ -99,11 +103,16 @@ struct Shared {
     request_idr: AtomicBool,
     resumed_at: Mutex<Option<Instant>>,
     tx: Mutex<Option<SyncSender<Packet>>>,
+    stats: stats::Stats,
 }
 #[derive(Clone, Default)]
 pub(crate) struct Feed(Arc<Shared>);
 
 impl Feed {
+    pub(crate) fn take_stats(&self) -> Window {
+        self.0.stats.drain()
+    }
+
     fn offer(&self, track: Track, ts: u32, data: &[u8]) {
         let Ok(mut port) = self.0.tx.try_lock() else {
             return;
@@ -114,20 +123,43 @@ impl Feed {
         }
         let size = data.len();
         if size <= QUEUE_BYTES && self.0.queued.load(Relaxed) <= QUEUE_BYTES - size {
-            self.0.queued.fetch_add(size, Relaxed);
-            if tx
-                .try_send(Packet {
-                    resume: self.0.state.load(Acquire) == ARMED,
-                    track,
-                    ts,
-                    at: Instant::now(),
-                    bytes: data.to_vec(),
-                })
-                .is_ok()
-            {
-                return;
+            let queued = self.0.queued.fetch_add(size, Relaxed) + size;
+            // The writer may have taken a packet it has not counted out yet.
+            let packets = self.0.stats.reserve().min(QUEUE_PACKETS);
+            let video = matches!(track, Track::Video(_));
+            let at = Instant::now();
+            let sent = tx.try_send(Packet {
+                resume: self.0.state.load(Acquire) == ARMED,
+                track,
+                ts,
+                at,
+                bytes: data.to_vec(),
+            });
+            if sent.is_err() {
+                self.0.queued.fetch_sub(size, Relaxed);
+                self.0.stats.release();
             }
-            self.0.queued.fetch_sub(size, Relaxed);
+            match sent {
+                Ok(()) => {
+                    self.0.stats.queued(queued, packets);
+                    if video {
+                        static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
+                        self.0.stats.video(at.saturating_duration_since(*EPOCH));
+                    }
+                    return;
+                }
+                Err(TrySendError::Full(_)) => self.0.stats.full_packets(),
+                Err(TrySendError::Disconnected(_)) => {
+                    // The writer thread is gone. It reports its own reason
+                    // after this; a full queue is not it.
+                    let _ = self.0.failure.compare_exchange(0, IO, AcqRel, Acquire);
+                    self.0.state.store(FAILED, Release);
+                    port.take();
+                    return;
+                }
+            }
+        } else {
+            self.0.stats.full_bytes();
         }
         // A partial prediction chain is worse than stopping at the last good packet.
         self.0.failure.store(QUEUE_FULL, Release);
@@ -189,6 +221,9 @@ impl VideoTap {
         } else if state == WRITING && !self.broken && !key {
             self.feed.offer(Track::Video(None), ts, data);
         } else {
+            if state == WRITING {
+                self.feed.0.stats.skipped();
+            }
             return request;
         }
         false
@@ -244,6 +279,7 @@ impl Recording {
             .is_err()
             && shared.state.load(Acquire) == PAUSED
         {
+            shared.stats.paused();
             *shared.resumed_at.lock().unwrap() = Some(Instant::now());
             shared.request_idr.store(true, Release);
             let _ = shared
@@ -268,6 +304,7 @@ impl Recording {
         *shared.resumed_at.lock().unwrap() = None;
         shared.failure.store(0, Relaxed);
         shared.queued.store(0, Relaxed);
+        shared.stats.start();
         shared.request_idr.store(true, Release);
         *shared.tx.lock().unwrap() = Some(tx);
         shared.state.store(ARMED, Release);
@@ -480,7 +517,11 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
     let mut next_check = Instant::now() + Duration::from_secs(2);
     let mut last_packet = Instant::now();
     let mut wait = Duration::from_secs(12);
+    let mut working: Option<Instant> = None;
     loop {
+        if let Some(since) = working.take() {
+            shared.stats.written(since.elapsed());
+        }
         let p = match rx.recv_timeout(wait) {
             Ok(p) => p,
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -495,6 +536,8 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
         last_packet = Instant::now();
         wait = Duration::from_secs(12);
         shared.queued.fetch_sub(p.bytes.len(), Relaxed);
+        shared.stats.dequeued(last_packet.saturating_duration_since(p.at));
+        working = Some(last_packet);
         if Instant::now() >= next_check {
             check_space(shared)?;
             next_check = Instant::now() + Duration::from_secs(2);
@@ -695,6 +738,47 @@ mod tests {
         let data = fs::read(path).unwrap();
         assert_eq!(data.windows(3).filter(|w| *w == b"FPS").count(), 3);
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn saturation_is_told_apart_without_moving_the_limits() {
+        // Slots: 384 get in, the next is refused and leaves no trace.
+        let (rec, _) = pair();
+        let (tx, rx) = mpsc::sync_channel(QUEUE_PACKETS);
+        *rec.feed.0.tx.lock().unwrap() = Some(tx);
+        rec.feed.0.state.store(WRITING, Release);
+        for i in 0..=QUEUE_PACKETS as u32 {
+            rec.feed.offer(Track::Audio, i, &[0; 10]);
+        }
+        let row = rec.feed.take_stats();
+        assert_eq!((row.refused_packets, row.refused_bytes), (1, 0));
+        assert_eq!((row.peak_packets, row.peak_bytes), (384, 3_840));
+        assert_eq!(rec.feed.0.queued.load(Relaxed), 3_840);
+        assert_eq!(rec.badge(), "REC ! FIFO");
+        assert_eq!(rx.try_iter().count(), QUEUE_PACKETS);
+
+        // Bytes.
+        let (rec, _) = pair();
+        let (tx, _rx) = mpsc::sync_channel(QUEUE_PACKETS);
+        *rec.feed.0.tx.lock().unwrap() = Some(tx);
+        rec.feed.0.state.store(WRITING, Release);
+        for i in 0..3 {
+            rec.feed.offer(Track::Video(None), i, &vec![0; QUEUE_BYTES / 2]);
+        }
+        let row = rec.feed.take_stats();
+        assert_eq!((row.refused_packets, row.refused_bytes), (0, 1));
+        assert_eq!((row.peak_packets, row.peak_bytes), (2, QUEUE_BYTES as u64));
+    }
+    #[test]
+    fn a_dead_writer_is_not_a_full_queue() {
+        let (rec, _) = pair();
+        let (tx, rx) = mpsc::sync_channel(QUEUE_PACKETS);
+        *rec.feed.0.tx.lock().unwrap() = Some(tx);
+        rec.feed.0.state.store(WRITING, Release);
+        drop(rx);
+        rec.feed.audio(1, &[0; 10]);
+        assert_eq!(rec.badge(), "REC ! I/O");
+        assert_eq!(rec.feed.0.queued.load(Relaxed), 0);
+        assert_eq!(rec.feed.take_stats(), Window::default());
     }
     #[test]
     fn congestion_stops_recorder() {

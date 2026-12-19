@@ -1,3 +1,4 @@
+use super::edges::{Edges, Sent, same_buttons};
 use crate::api::streaming::rtc::peer::FeedbackPeer;
 use crate::api::streaming::rtc::session::{RtcSession, RtcSessionConfig};
 use crate::streaming::input::{GamepadFrame, PointerEvent};
@@ -10,6 +11,7 @@ use rtc::peer_connection::transport::RTCIceCandidateInit;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -64,6 +66,8 @@ enum RtcWorkerCommand {
 struct SampledGamepadFrame {
     frame: GamepadFrame,
     changes: super::service::Changes,
+    /// Input-edges experiment: the states `frame` replaced, and `frame`.
+    edges: Edges,
 }
 
 pub struct RtcWorker {
@@ -76,6 +80,8 @@ pub struct RtcWorker {
     pub(crate) direct_video_output: Arc<DirectVideoOutput>,
     /// Last gamepad state stored, to wake the pump only on a change.
     last_stored_gamepad: Mutex<Option<GamepadFrame>>,
+    /// Set by the worker thread once it knows the session's options.
+    input_edges: Arc<AtomicBool>,
 }
 
 impl RtcWorker {
@@ -89,6 +95,8 @@ impl RtcWorker {
         let worker_latest_gamepad = Arc::clone(&latest_gamepad);
         let gamepad_pulses = Arc::new(Mutex::new(VecDeque::new()));
         let worker_gamepad_pulses = Arc::clone(&gamepad_pulses);
+        let input_edges = Arc::new(AtomicBool::new(false));
+        let worker_input_edges = Arc::clone(&input_edges);
         let direct_video_output = Arc::new(DirectVideoOutput::new(HW_OUTPUT_WIDTH, HW_OUTPUT_HEIGHT));
         let worker_direct_video_output = Arc::clone(&direct_video_output);
 
@@ -104,6 +112,7 @@ impl RtcWorker {
                         worker_latest_frame,
                         worker_latest_gamepad,
                         worker_gamepad_pulses,
+                        worker_input_edges,
                         worker_direct_video_output,
                     )
                 })) {
@@ -143,6 +152,7 @@ impl RtcWorker {
             gamepad_pulses,
             direct_video_output,
             last_stored_gamepad: Mutex::new(None),
+            input_edges,
         })
     }
 
@@ -166,11 +176,14 @@ impl RtcWorker {
             })
             .unwrap_or(true);
         if let Ok(mut latest) = self.latest_gamepad.lock() {
-            let mut changes = latest.take().map(|v| v.changes).unwrap_or_default();
+            let SampledGamepadFrame { mut changes, mut edges, .. } = latest.take().unwrap_or_default();
             if changed {
                 changes.note(Instant::now());
             }
-            *latest = Some(SampledGamepadFrame { frame, changes });
+            if self.input_edges.load(Ordering::Relaxed) {
+                edges.push(frame.clone(), Instant::now());
+            }
+            *latest = Some(SampledGamepadFrame { frame, changes, edges });
         }
         if changed {
             GAMEPAD_READY.notify_one();
@@ -206,6 +219,7 @@ fn run_worker_thread<P: RtcWorkerProvider>(
     latest_frame: Arc<Mutex<Option<(u64, DecodedFrame)>>>,
     latest_gamepad: Arc<Mutex<Option<SampledGamepadFrame>>>,
     gamepad_pulses: Arc<Mutex<VecDeque<GamepadFrame>>>,
+    input_edges: Arc<AtomicBool>,
     direct_video_output: Arc<DirectVideoOutput>,
 ) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -216,6 +230,8 @@ fn run_worker_thread<P: RtcWorkerProvider>(
     runtime.block_on(async move {
         let (peer, backend) = provider.create_peer()?;
         let config = provider.session_config();
+        let edges_on = config.quality.input_edges;
+        input_edges.store(edges_on, Ordering::Relaxed);
         let mut session = RtcSession::new(peer, backend, config, direct_video_output).await?;
 
         let offer = session.create_offer()?;
@@ -242,6 +258,7 @@ fn run_worker_thread<P: RtcWorkerProvider>(
             latest_frame,
             latest_gamepad,
             gamepad_pulses,
+            edges_on,
         )
         .await
     })
@@ -284,7 +301,10 @@ async fn run_session<B: super::session::RtcSessionBackend>(
     latest_frame: Arc<Mutex<Option<(u64, DecodedFrame)>>>,
     latest_gamepad: Arc<Mutex<Option<SampledGamepadFrame>>>,
     gamepad_pulses: Arc<Mutex<VecDeque<GamepadFrame>>>,
+    edges_on: bool,
 ) -> Result<()> {
+    // Input-edges experiment: states waiting for their own packet.
+    let mut edges = Edges::default();
     let mut last_status = session.status.clone();
     let mut last_connection_state = session.connection_state;
     let mut last_server_video_size = session.backend.server_video_size();
@@ -317,7 +337,7 @@ async fn run_session<B: super::session::RtcSessionBackend>(
             active_gamepad_pulse = Some((frame, Instant::now() + GAMEPAD_PULSE_DURATION));
         }
 
-        let latest = latest_gamepad
+        let mut latest = latest_gamepad
             .lock()
             .ok()
             .and_then(|mut latest| latest.take());
@@ -334,6 +354,18 @@ async fn run_session<B: super::session::RtcSessionBackend>(
                 METRICS.input_merged.fetch_add(u64::from(merged), Relaxed);
                 if wait >= Duration::from_micros(16_667) {
                     METRICS.input_wait_over_16ms.fetch_add(1, Relaxed);
+                }
+            }
+        }
+        if edges_on {
+            if let Some(sampled) = &mut latest {
+                edges.append(&mut sampled.edges);
+            }
+            if active_gamepad_pulse.is_some() {
+                // The pulse owns the pad: as without the experiment, only the
+                // newest state counts and nothing older is sent after it.
+                if let Some(frame) = edges.take_newest() {
+                    latest.get_or_insert_default().frame = frame;
                 }
             }
         }
@@ -358,8 +390,19 @@ async fn run_session<B: super::session::RtcSessionBackend>(
                     pulse_started,
                 );
             }
+        } else if edges_on {
+            let last = last_gamepad_sent.as_ref().map(|(frame, _)| frame.clone());
+            edges.send_next(Instant::now(), last.as_ref(), |frame| {
+                let sampled = SampledGamepadFrame { frame: frame.clone(), ..Default::default() };
+                send_sampled_gamepad_frame(&mut session, sampled, &mut last_gamepad_sent, false)
+            });
         } else if let Some(sampled) = latest {
             send_sampled_gamepad_frame(&mut session, sampled, &mut last_gamepad_sent, false);
+        }
+        if edges.kept + edges.lost > 0 {
+            use crate::streaming::video::metrics::METRICS;
+            METRICS.input_edges_kept.fetch_add(std::mem::take(&mut edges.kept), Ordering::Relaxed);
+            METRICS.input_edges_lost.fetch_add(std::mem::take(&mut edges.lost), Ordering::Relaxed);
         }
 
         let local_candidates = match session.pump().await {
@@ -455,19 +498,19 @@ fn send_sampled_gamepad_frame<B: super::session::RtcSessionBackend>(
     sampled: SampledGamepadFrame,
     last_sent: &mut Option<(GamepadFrame, Instant)>,
     force: bool,
-) {
+) -> Sent {
     let now = Instant::now();
     let unchanged_and_fresh = last_sent.as_ref().is_some_and(|(previous, sent_at)| {
         *previous == sampled.frame && now.duration_since(*sent_at) < GAMEPAD_REFRESH_INTERVAL
     });
     if !force && unchanged_and_fresh {
-        return;
+        return Sent::Fresh;
     }
     let analog_only_too_soon = last_sent.as_ref().is_some_and(|(previous, sent_at)| {
         same_buttons(previous, &sampled.frame) && now.duration_since(*sent_at) < ANALOG_ONLY_MIN_GAP
     });
     if !force && analog_only_too_soon {
-        return;
+        return Sent::NotYet;
     }
 
     if session
@@ -478,27 +521,10 @@ fn send_sampled_gamepad_frame<B: super::session::RtcSessionBackend>(
             .input_sent
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         *last_sent = Some((sampled.frame, now));
+        Sent::Yes
+    } else {
+        Sent::NotYet
     }
-}
-
-/// True when every digital control matches (sticks and triggers may differ).
-fn same_buttons(a: &GamepadFrame, b: &GamepadFrame) -> bool {
-    a.gamepad_index == b.gamepad_index
-        && a.nexus == b.nexus
-        && a.menu == b.menu
-        && a.view == b.view
-        && a.a == b.a
-        && a.b == b.b
-        && a.x == b.x
-        && a.y == b.y
-        && a.dpad_up == b.dpad_up
-        && a.dpad_down == b.dpad_down
-        && a.dpad_left == b.dpad_left
-        && a.dpad_right == b.dpad_right
-        && a.left_shoulder == b.left_shoulder
-        && a.right_shoulder == b.right_shoulder
-        && a.left_thumb == b.left_thumb
-        && a.right_thumb == b.right_thumb
 }
 
 fn drain_commands<B: super::session::RtcSessionBackend>(
@@ -544,4 +570,40 @@ fn send_important_event(sender: &SyncSender<RtcWorkerEvent>, mut event: RtcWorke
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     eprintln!("rtc worker: events channel still full after 2s; dropping terminal event");
+}
+
+/// Runs the session loop here while `play` uses the app's handle in another
+/// thread; dropping the handle stops the loop.
+#[cfg(test)]
+pub(super) fn run_for_test<B: super::session::RtcSessionBackend>(
+    session: RtcSession<B>,
+    input_edges: bool,
+    play: impl FnOnce(&RtcWorker) + Send + 'static,
+) -> Result<()> {
+    let (commands_tx, commands_rx) = sync_channel(8);
+    let (events_tx, events_rx) = sync_channel(8);
+    let (audio_tx, audio_rx) = sync_channel(8);
+    let handle = RtcWorker {
+        commands_tx,
+        events_rx,
+        audio_rx,
+        latest_frame: Default::default(),
+        latest_gamepad: Default::default(),
+        gamepad_pulses: Default::default(),
+        direct_video_output: Arc::new(DirectVideoOutput::new(960, 544)),
+        last_stored_gamepad: Mutex::new(None),
+        input_edges: Arc::new(AtomicBool::new(input_edges)),
+    };
+    let (frame, gamepad, pulses) = (
+        Arc::clone(&handle.latest_frame),
+        Arc::clone(&handle.latest_gamepad),
+        Arc::clone(&handle.gamepad_pulses),
+    );
+    let player = std::thread::spawn(move || play(&handle));
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let result = runtime.block_on(run_session(
+        session, commands_rx, events_tx, audio_tx, frame, gamepad, pulses, input_edges,
+    ));
+    player.join().expect("player thread");
+    result
 }

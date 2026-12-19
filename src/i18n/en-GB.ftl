@@ -131,6 +131,7 @@ settings-xhome-auto-sub = Records network pressure and a suggested bitrate for y
 settings-xhome-adaptive = Auto Balancer · xHome (experimental)
 settings-xhome-adaptive-sub = Asks the console to adapt the bitrate through TWCC feedback from the start of the stream. Ceiling: 5000 kbps, or your bitrate cap if it is lower.
 settings-xhome-lab-sub = Limits the download only in the next console stream, between seconds 60 and 120. May cause dropouts.
+settings-xhome-next-cap-sub = Suggested after the last console stream. Turn on to use it once, in the next console stream. Your bitrate cap does not change.
 settings-bitrate = Upper limit for the video stream (Left/Right to change). Lower it if the picture breaks up on weak Wi-Fi; the screen is 960x544, so above ~5000 kbps gains little. Applies from the next stream.
 settings-repair-window-auto = Loss repair: Auto
 settings-repair-window-off = Loss repair: Off

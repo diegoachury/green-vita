@@ -28,6 +28,8 @@ pub enum Command {
     SetAutoBalance(bool),
     SetAdaptive(bool),
     SetLab(u32),
+    /// Suggested cap for the next home connection; 0 = do not use it.
+    SetNextCap(u32),
     SetRepairWindow(crate::settings::RepairWindow),
     SetLatencyTestMode(bool),
     SetPsButtonCapture(bool),
@@ -47,6 +49,8 @@ enum SettingsRow {
     AutoBalance(bool),
     Adaptive(bool),
     Lab(u32),
+    /// Suggested cap and whether it was accepted.
+    NextCap(u32, bool),
     RepairWindow(crate::settings::RepairWindow),
     LatencyTest(bool),
     PsButtonCapture(bool),
@@ -111,6 +115,11 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
     rows.push(SettingsRow::AutoBalance(app.settings.xhome_auto_balance && !app.settings.xhome_adaptive));
     if option_env!("XHOME_LAB") == Some("1") {
         rows.push(SettingsRow::Lab(app.lab_next_kbps));
+        if app.settings.xhome_cap_advice
+            && let Some(kbps) = crate::pipeline::next_cap::offer()
+        {
+            rows.push(SettingsRow::NextCap(kbps, app.next_cap_kbps == kbps));
+        }
     }
     rows.push(SettingsRow::VideoBitrateCap(app.settings.video_bitrate_kbps));
     rows.push(SettingsRow::RepairWindow(app.settings.repair_window));
@@ -164,7 +173,7 @@ impl SettingsRow {
             Self::SwapShouldersTriggers(_) | Self::PsButtonCapture(_) | Self::MenuShortcut(..) => {
                 Section::Controls
             }
-            Self::Adaptive(_) | Self::Lab(_) | Self::AutoBalance(_) | Self::VideoBitrateCap(_) | Self::RepairWindow(_) => {
+            Self::Adaptive(_) | Self::Lab(_) | Self::NextCap(..) | Self::AutoBalance(_) | Self::VideoBitrateCap(_) | Self::RepairWindow(_) => {
                 Section::Video
             }
             Self::StreamDebug(_) | Self::LatencyTest(_) => Section::Diagnostics,
@@ -233,6 +242,11 @@ impl SettingsRow {
                 egui::RichText::new(format!("xHome LAB · {kbps} kbps")),
                 Some(*kbps != 0),
                 Some("settings-xhome-lab-sub"),
+            ),
+            Self::NextCap(kbps, accepted) => (
+                egui::RichText::new(format!("xHome LAB · ≤ {kbps} kbps")),
+                Some(*accepted),
+                Some("settings-xhome-next-cap-sub"),
             ),
             Self::AutoBalance(enabled) => (
                 plain("settings-xhome-auto"),
@@ -310,6 +324,7 @@ impl SettingsRow {
             Self::Lab(kbps) => Command::SetLab(match *kbps {
                 0 => 3500, 3500 => 2500, 2500 => 1500, 1500 => 20000, _ => 0,
             }),
+            Self::NextCap(kbps, accepted) => Command::SetNextCap(if *accepted { 0 } else { *kbps }),
             Self::AutoBalance(enabled) => Command::SetAutoBalance(!enabled),
             Self::VideoBitrateCap(current) => Command::SetVideoBitrateCap(next_bitrate_preset(*current)),
             Self::RepairWindow(policy) => Command::SetRepairWindow(next_repair_window(*policy)),
@@ -677,6 +692,7 @@ impl App {
                 self.settings.save();
             }
             Command::SetLab(kbps) => self.lab_next_kbps = kbps,
+            Command::SetNextCap(kbps) => self.next_cap_kbps = kbps,
             Command::SetAdaptive(enabled) => {
                 self.settings.xhome_adaptive = enabled;
                 self.settings.xhome_auto_balance = false;
@@ -688,6 +704,9 @@ impl App {
                 self.settings.save();
             }
             Command::SetVideoBitrateCap(kbps) => {
+                // A manual choice replaces a suggestion made for the old one.
+                self.next_cap_kbps = 0;
+                crate::pipeline::next_cap::forget();
                 // 0 = no cap: keep it, do not clamp up to a minimum.
                 // Clamp to the nearest valid ladder entry for non-zero values.
                 self.settings.video_bitrate_kbps = if kbps == 0 {

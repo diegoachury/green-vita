@@ -130,6 +130,7 @@ settings-xhome-auto-sub = Dès la prochaine session sur console, consigne la con
 settings-xhome-adaptive = Auto Balancer · xHome (expérimental)
 settings-xhome-adaptive-sub = Demande à la console d'adapter le débit via TWCC dès le début du flux. Plafond : 5000 kbit/s, ou votre limite manuelle si elle est inférieure.
 settings-xhome-lab-sub = Limite la réception uniquement lors du prochain flux depuis la console, entre les secondes 60 et 120. Peut provoquer des coupures.
+settings-xhome-next-cap-sub = Suggéré après le dernier flux depuis la console. Activez-le pour l'utiliser une seule fois, lors du prochain. Votre limite manuelle ne change pas.
 settings-bitrate = Débit maximal du flux vidéo (Gauche/Droite pour changer). Baissez-le si l'image se dégrade sur un Wi-Fi faible ; l'écran fait 960x544, au-delà de ~5000 kbit/s le gain est faible. S'applique au prochain stream.
 settings-repair-window-auto = Réparation des pertes : Auto
 settings-repair-window-off = Réparation des pertes : Désactivée

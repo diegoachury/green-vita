@@ -9,15 +9,26 @@ CONTROLS = dict(auto_active=0, auto_observe=0, lab_profile_kbps=0, twcc_enabled=
                 lab_limit_kbps=0, requested_cap_kbps=5000, enc_width=1280, enc_height=720)
 
 
-def read_arm(path, expected, start=10, length=182):
+def parse(path, start, length):
+    """Rows of one complete window. `decode_errors` is a session total in the
+    CSV: it becomes the errors of each second."""
     lines = path.read_text(encoding="utf-8-sig").splitlines()
     end = next((s for s in reversed(lines) if "dropped_rows=" in s), "")
     if not end.strip().endswith("dropped_rows=0"):
         raise ValueError(f"{path.name}: registro incompleto")
-    rows = [r for r in csv.DictReader(s for s in lines if not s.startswith("//"))
-            if start <= int(r["t_s"]) < start + length]
+    rows, before = [], 0
+    for r in csv.DictReader(s for s in lines if not s.startswith("//")):
+        total = int(r["decode_errors"])
+        r["decode_errors"], before = total - before, total
+        if start <= int(r["t_s"]) < start + length:
+            rows.append(r)
     if [int(r["t_s"]) for r in rows] != list(range(start, start + length)):
         raise ValueError(f"{path.name}: intervalos incompletos o repetidos")
+    return rows
+
+
+def read_arm(path, expected, start=10, length=182):
+    rows = parse(path, start, length)
     for k, v in dict(CONTROLS, idr_admission=expected).items():
         if any(int(r[k]) != v for r in rows):
             raise ValueError(f"{path.name}: revisar {k}")

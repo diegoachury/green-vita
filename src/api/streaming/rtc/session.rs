@@ -11,6 +11,8 @@ use rtc::peer_connection::state::RTCPeerConnectionState;
 use rtc::peer_connection::transport::RTCIceCandidateInit;
 use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 use rtc::sansio::Protocol;
+use crate::pipeline::recovery::{idr_wait::{Answer, Retry}, repair::Origin};
+use crate::streaming::video::metrics::METRICS;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -33,6 +35,9 @@ pub(crate) fn last_idr_age_ms() -> Option<u128> {
         .and_then(|at| *at)
         .map(|at| at.elapsed().as_millis())
 }
+/// Arrival deadlines: how far behind the real time the WebRTC timers may run
+/// while datagrams wait in the receive FIFO.
+const TIMER_MAX_LAG: Duration = Duration::from_millis(250);
 const INITIAL_VIDEO_GRACE: Duration = Duration::from_millis(500);
 const INITIAL_VIDEO_KEYFRAME_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -87,6 +92,8 @@ pub(crate) struct RtcSession<B: RtcSessionBackend> {
     pub(crate) video: VideoReceiver,
     pub(crate) audio: AudioReceiver,
     keyframe_gate: crate::pipeline::keyframe::KeyframeGate,
+    keyframe_retry: Retry,
+    arrival_deadlines: bool,
     initial_video_watchdog_started_at: Option<Instant>,
     last_initial_video_keyframe_request: Option<Instant>,
     pub status: String,
@@ -101,6 +108,17 @@ impl<B: RtcSessionBackend> RtcSession<B> {
     ) -> Result<Self> {
         let transport =
             RtcTransport::bind(&mut peer, config.stun_server, config.route_probe, config.quality.lab_kbps).await?;
+        Self::with_transport(peer, transport, backend, config, direct_output)
+    }
+
+    /// Everything but the socket.
+    pub(super) fn with_transport(
+        peer: RTCPeerConnection,
+        transport: RtcTransport,
+        backend: B,
+        config: RtcSessionConfig,
+        direct_output: Arc<DirectVideoOutput>,
+    ) -> Result<Self> {
         let mut video = VideoReceiver::new(config.decoder, direct_output, config.quality, transport.stats.clone())?;
         if config.quality.idr_admission {
             video.decoder.enable_xhome_idr_admission();
@@ -143,6 +161,8 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             keyframe_gate: crate::pipeline::keyframe::KeyframeGate::new(
                 crate::pipeline::keyframe::HOLDOFF_AT_START.load(Ordering::Relaxed),
             ),
+            keyframe_retry: Retry::new(config.quality.safe_recovery),
+            arrival_deadlines: config.quality.arrival_deadlines,
             initial_video_watchdog_started_at: None,
             last_initial_video_keyframe_request: None,
             status: "Negotiating WebRTC connection".to_owned(),
@@ -180,7 +200,12 @@ impl<B: RtcSessionBackend> RtcSession<B> {
     }
 
     pub async fn pump(&mut self) -> Result<Vec<RTCIceCandidateInit>> {
+        let flushing = Instant::now();
         self.transport.flush(&mut self.peer).await;
+        // Every flush, also before an input-only return.
+        METRICS
+            .send_flush_max_us
+            .fetch_max(flushing.elapsed().as_micros() as u64, Ordering::Relaxed);
         let sliced = self.input_priority
             && self.connection_state == RTCPeerConnectionState::Connected;
         let started = Instant::now();
@@ -191,35 +216,56 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         if self.burst.input_only(self.receive_cut, started, Instant::now()) {
             return Ok(Vec::new());
         }
+        let media_pass = Instant::now();
         let gathered_candidates = self.handle_peer_events();
         let mut keyframe_requested = self.handle_peer_messages();
-        self.video.drain_decoder(&mut keyframe_requested);
+        let seen = self.transport.seen;
+        self.video.drain_decoder(
+            &mut keyframe_requested,
+            seen.saturating_duration_since(*crate::api::streaming::rtc::rtp::RX_CLOCK).as_micros() as u64,
+        );
 
         let now = Instant::now();
+        // Answers may be waiting in the FIFO: do not time out on what the peer
+        // already sent. Bounded, so keepalives and our own resends still leave.
+        let timers = if self.arrival_deadlines {
+            now.min(seen.max(now.checked_sub(TIMER_MAX_LAG).unwrap_or(seen)))
+        } else {
+            now
+        };
         // rtc-rs is sans-I/O, so its expired internal timer must be advanced by our pump.
         if let Some(deadline) = self.peer.poll_timeout()
-            && now >= deadline
+            && timers >= deadline
         {
-            let _ = self.peer.handle_timeout(now);
+            let _ = self.peer.handle_timeout(timers);
         }
         if self.initial_video_keyframe_due(now) {
             eprintln!("No initial video RTP after WebRTC connected; requesting a keyframe");
+            self.video.rtp.open_repair(Origin::Start);
             keyframe_requested = true;
         }
         // 0.5.16: a decoder drain waits for an IDR (see streaming::video::drain).
         if crate::streaming::video::drain::DRAIN_KEYFRAME_REQUEST.swap(false, Ordering::Relaxed) {
+            self.video.rtp.open_repair(Origin::Decoder);
             keyframe_requested = true;
             // 0.5.28: a pending drain is latency on screen; its re-asks (every
             // 300 ms) skip the 2 s storm cooldown like a freeze's do.
             KEYFRAME_URGENT.store(true, Ordering::Relaxed);
         }
-        self.request_keyframe(keyframe_requested, now);
+        let connected = self.connection_state == RTCPeerConnectionState::Connected;
+        let retry = self.keyframe_retry.poll(now, self.video.rtp.recovery_open(), connected);
+        self.request_keyframe(keyframe_requested, retry, now);
         // REMB-only feedback experiment: RTCP stays otherwise silent (no RR/SR),
         // but browsers continuously refresh the console's bandwidth estimate and
         // stay smooth; every prior REMB test was confounded by NACK/loss loops.
         self.video.send_twcc(&mut self.peer, now);
         self.video.send_rr(&mut self.peer, now);
         self.video.send_nack(&mut self.peer, now);
+        // Events, RTP, deadlines, timers and feedback of one full pass. The row
+        // and the log line written once a second below are not part of it.
+        METRICS
+            .media_pass_max_us
+            .fetch_max(media_pass.elapsed().as_micros() as u64, Ordering::Relaxed);
         if let Some(status) = self.video.status(now) {
             let debug_state = self.backend.debug_state();
             self.status = if let Some((width, height)) = self.backend.server_video_size() {
@@ -335,12 +381,20 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         keyframe_requested
     }
 
-    fn request_keyframe(&mut self, requested: bool, now: Instant) {
+    /// `retry`: `keyframe_retry` offers a request in this pump.
+    fn request_keyframe(&mut self, requested: bool, retry: bool, now: Instant) {
         use crate::pipeline::keyframe::Verdict;
         use crate::pipeline::recovery::{note, Kind};
-        use crate::streaming::video::metrics::METRICS;
         let urgent = KEYFRAME_URGENT.swap(false, Ordering::Relaxed);
-        match self.keyframe_gate.poll(now, requested, urgent, last_idr_age_ms()) {
+        let verdict = self.keyframe_gate.poll(now, requested || retry, urgent, last_idr_age_ms());
+        let answer = match verdict {
+            Verdict::Idle => Answer::Idle,
+            Verdict::Held { .. } => Answer::Held,
+            Verdict::Cooldown => Answer::Cooldown,
+            Verdict::Send { .. } => Answer::Asked,
+        };
+        let retried = self.keyframe_retry.observe(now, retry && !requested, answer);
+        match verdict {
             Verdict::Held {
                 newly: true,
                 idr_age_ms,
@@ -362,6 +416,13 @@ impl<B: RtcSessionBackend> RtcSession<B> {
                 // answered twice (1.3-1.4 IDRs per request).
                 let queued = self.video.request_keyframe(&mut self.peer);
                 note(if queued { Kind::PliQueued } else { Kind::PliFailed }, 0, u32::from(urgent_in_storm));
+                // Handed to the WebRTC engine. `pli_sent` counts the socket.
+                let counter = if queued { &METRICS.pli_queued } else { &METRICS.pli_failed };
+                counter.fetch_add(1, Ordering::Relaxed);
+                if retried {
+                    note(Kind::PliRetry, 0, 0);
+                    METRICS.pli_retry.fetch_add(1, Ordering::Relaxed);
+                }
             }
             _ => {}
         }

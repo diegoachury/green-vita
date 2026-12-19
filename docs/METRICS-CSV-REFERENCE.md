@@ -1,7 +1,7 @@
 # Metrics CSV reference
 
 **File:** `ux0:data/greenvita-lab/metrics.csv` (greenvita-51) / `ux0:data/xcloud-rust/metrics.csv` (GreenVita). One row per second of each stream, kept in memory and written when the stream ends (`// session_duration_s=…` footer line per session).
-**Source of truth:** `columns()` in `src/streaming/video/metrics_log.rs` (96 columns, in this order). Each metric is declared once in `video_metrics!` (`src/streaming/video/metrics.rs`) with a kind:
+**Source of truth:** `columns()` in `src/streaming/video/metrics_log.rs` (173 columns; the table describes the first releases' 96, the xHome Lab ones are listed [below](#xhome-lab-columns)). Each metric is declared once in `video_metrics!` (`src/streaming/video/metrics.rs`) with a kind:
 - **counter**: summed or maxed during the second, then reset (most columns; "max" means the maximum within that second);
 - **gauge**: the latest value, reset at session start (`pli_idr_ms_last`, `pli_idr_ms_max`, `dec_lag`, `repair_budget_us`);
 - **keep**: constant or slow-changing session values (`sr_anc_*`, `probe_*`, `jb_boost`, `jb_depth`, `clk_*`, `rcvbuf_def_bytes`).
@@ -107,3 +107,35 @@ Read the file by column name, not position: columns are added and removed betwee
 | 94 | `early_nacks` | count | Frames whose missing packets were NACKed before the frame's last packet arrived (a hole that lasted 4 ms). | — (compare with `rtcp_nack_sent`: most NACKs should still come at the frame end on a clean link) |
 | 95 | `shown_age_us` | µs | For the last picture put on screen in the second: time from its frame being fully received to the picture on screen, including any time the hardware decoder held it (frame tags echoed by the decoder). | The client-side latency to compare builds and decoder modes by. |
 | 96 | `shown_age_max_us` | µs | Highest `shown_age_us` in the second. | Spikes = a picture shown late (catch-up, held pictures). |
+
+## xHome Lab columns
+
+Written by greenvita-51 in every stream. All of them are kept in memory like the rest. "max" is the longest one of the second, so a p95 over rows is a p95 of maxima.
+
+| Column | Units | Meaning |
+|---|---|---|
+| `safe_recovery`, `arrival_deadlines`, `input_edges`, `cap_advice` | 0/1 | Experiments active in this session. |
+| `input_edges_kept`, `input_edges_lost` | count | Button states sent although a newer sample had replaced them / given up. |
+| `send_flush_max_us` | µs | Longest `transport.flush()`, in every turn of the RTC loop. |
+| `media_pass_max_us` | µs | Longest full pass: peer events, RTP, deadlines, timers, keyframe request and feedback. Input-only turns and the once-a-second row are not included. |
+| `au_wait_n`, `au_wait_max_us`, `au_wait_over_16ms` | count, µs, count | Time from the socket arrival of the packet that completed a frame to its hand-over to the decode queue. Frames completed by a timer are not counted. |
+| `au_orphaned` | count | Frames not decoded because the IDR they depend on was lost in the decode thread. |
+| `pli_queued`, `pli_failed` | count | Keyframe requests the WebRTC engine took / refused. |
+| `pli_sent` | count | Keyframe requests that left through the socket. |
+| `pli_retry` | count | Of the first two, those caused by the safe-recovery retry. |
+| `present_gap_250ms` | count | Gaps of 250 ms or more between pictures that ended in the second. |
+| `present_open_gap_us` | µs | Time since the last picture when the row was written. A freeze shows here before it ends. 0 = no picture yet. |
+| `repair_n_*` | count | Repairs opened, by origin: `damage` (frame lost), `queue` (decode queue refused one), `decoder` (decode error, lost or incompatible IDR, drain), `start` (session start or recorder). |
+| `repair_idr_ms_*` | ms | Longest wait until the decode queue took an IDR, for repairs that got one in the second. |
+| `repair_shown_ms_*` | ms | Longest wait until the first picture of that IDR or a later frame. |
+| `repair_superseded` | count | IDRs replaced by another before their picture was shown. |
+| `repair_open_mask`, `repair_open_ms` | bits, ms | Repairs without an IDR yet (1 damage, 2 queue, 4 decoder, 8 start) and the age of the oldest. |
+| `repair_unshown_ms` | ms | Age of the oldest repair with an IDR queued and no picture yet. |
+| `rec_refused_bytes`, `rec_refused_packets` | count | Recorder packets refused because 2 MiB were waiting / all 384 slots were taken. |
+| `rec_peak_bytes`, `rec_peak_packets` | bytes, count | Highest recorder queue occupancy, accepted packets only. |
+| `rec_wait_max_us` | µs | Longest time a packet waited for the writer thread. |
+| `rec_write_max_us`, `rec_write_slow` | µs, count | Longest time the writer spent on one packet / packets that took 50 ms or more. |
+| `rec_skipped`, `rec_gap_max_ms` | count, ms | Frames left out while waiting for an IDR / longest gap between recorded frames. Pauses are not gaps. |
+| `cap_advice_kbps` | kbps | Cap suggested for the next connection. 0 = none. |
+
+`decode_errors` and `drops` are session totals, not per-second values: use the difference between rows.

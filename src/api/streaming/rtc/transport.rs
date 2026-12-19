@@ -45,6 +45,9 @@ pub(crate) struct RtcTransport {
     stop_rx: Arc<AtomicBool>,
     pub(super) arrivals: crate::pipeline::arrivals::Arrivals,
     pub(super) stats: Arc<LinkStats>,
+    /// Every datagram captured before this instant has been read: the arrival of
+    /// the last one, or the moment the channel was found empty.
+    pub(super) seen: Instant,
 }
 
 impl Drop for RtcTransport {
@@ -365,6 +368,7 @@ impl RtcTransport {
             stop_rx,
             arrivals: Default::default(),
             stats,
+            seen: Instant::now(),
         })
     }
 
@@ -390,6 +394,9 @@ impl RtcTransport {
                     .rtcp_nack_sent
                     .fetch_add(1, Ordering::Relaxed);
             }
+            // A PLI (PSFB, PT=206, FMT=1) leaves as a packet of its own; SRTCP
+            // keeps this header in the clear.
+            let pli = bytes.len() >= 2 && bytes[1] == 206 && bytes[0] & 0x1F == 1;
             if let Err(error) = self
                 .socket
                 .send_to(&outgoing.message, outgoing.transport.peer_addr)
@@ -405,6 +412,7 @@ impl RtcTransport {
             } else {
                 self.stats.sent_bytes.fetch_add(bytes.len() as u32, Ordering::Relaxed);
                 if feedback { METRICS.twcc_sent.fetch_add(1, Ordering::Relaxed); }
+                if pli { METRICS.pli_sent.fetch_add(1, Ordering::Relaxed); }
             }
         }
     }
@@ -416,8 +424,10 @@ impl RtcTransport {
         let mut elapsed = Duration::ZERO;
         let mut yielded = false;
         loop {
+            let asked = Instant::now();
             match self.datagrams.try_recv() {
                 Ok(datagram) => {
+                    self.seen = self.seen.max(datagram.at);
                     self.arrivals.offer(&datagram.data, datagram.at_us);
                     let handle_started = Instant::now();
                     if let Err(error) = peer.handle_read(TaggedBytesMut {
@@ -448,8 +458,12 @@ impl RtcTransport {
                         break;
                     }
                 }
-                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Empty) => {
+                    self.seen = asked;
+                    break;
+                }
                 Err(TryRecvError::Disconnected) => {
+                    self.seen = asked;
                     eprintln!("WebRTC receive channel closed");
                     break;
                 }
@@ -463,5 +477,30 @@ impl RtcTransport {
             }
         }
         yielded
+    }
+}
+
+/// Tests put datagrams straight into the receive FIFO: no thread, no socket I/O.
+#[cfg(test)]
+impl RtcTransport {
+    pub(super) fn for_test(socket: UdpSocket) -> (Self, impl Fn(&[u8], Instant)) {
+        let (tx, datagrams) = mpsc::sync_channel::<CapturedDatagram>(2048);
+        let address: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let epoch = *crate::api::streaming::rtc::rtp::RX_CLOCK;
+        let transport = Self {
+            socket,
+            local_addr: address,
+            datagrams,
+            stop_rx: Arc::new(AtomicBool::new(false)),
+            arrivals: Default::default(),
+            stats: Default::default(),
+            seen: Instant::now(),
+        };
+        let send = move |data: &[u8], at: Instant| {
+            let at_us = at.saturating_duration_since(epoch).as_micros() as u64;
+            tx.try_send(CapturedDatagram { data: BytesMut::from(data), peer_addr: address, at, at_us })
+                .unwrap();
+        };
+        (transport, send)
     }
 }

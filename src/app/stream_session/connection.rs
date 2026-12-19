@@ -297,6 +297,15 @@ impl App {
                 }
                 self.service.auth = MsalAuth::new();
                 let title_id = session.game_id.clone();
+                // Accepted once, for one home connection. A cloud session in
+                // between neither uses nor spends it.
+                let home = matches!(session.kind, StreamKind::Home);
+                let accepted = if home { std::mem::take(&mut self.next_cap_kbps) } else { 0 };
+                // Void if the suggestion changed after it was accepted.
+                let accepted = match crate::pipeline::next_cap::offer() {
+                    Some(offered) if offered == accepted => accepted,
+                    _ => 0,
+                };
                 match StreamingSession::start_xbox(
                     session.stream.clone(),
                     session.kind,
@@ -317,7 +326,11 @@ impl App {
                         matches!(session.kind, StreamKind::Home),
                         option_env!("XHOME_LAB") == Some("1"),
                         self.settings.xhome_input_priority,
-                    ),
+                    ).with_experiments(
+                        home,
+                        option_env!("XHOME_LAB") == Some("1"),
+                        self.settings.xhome_experiments(),
+                    ).with_accepted_cap(accepted),
                 ) {
                     Ok(streaming) => Ok(AppState::Streaming(streaming)),
                     Err(error) => {

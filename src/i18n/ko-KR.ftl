@@ -130,6 +130,7 @@ settings-xhome-auto-sub = 다음 콘솔 스트리밍부터 네트워크 혼잡�
 settings-xhome-adaptive = Auto Balancer · xHome (실험적)
 settings-xhome-adaptive-sub = 스트리밍 시작부터 TWCC로 콘솔에 비트레이트 조정을 요청합니다. 상한은 5000 kbps이며, 수동 상한이 더 낮으면 그 값을 따릅니다.
 settings-xhome-lab-sub = 다음 콘솔 스트리밍에서만 60초부터 120초 사이에 다운로드 속도를 제한합니다. 끊김이 발생할 수 있습니다.
+settings-xhome-next-cap-sub = 지난 콘솔 스트리밍을 바탕으로 제안된 상한입니다. 켜면 다음 콘솔 스트리밍에서 한 번만 사용합니다. 수동 상한은 바뀌지 않습니다.
 settings-bitrate = 비디오 스트림의 상한입니다(좌/우로 변경). 약한 Wi-Fi에서 화면이 깨지면 낮추세요. 화면이 960x544라 약 5000 kbps 이상은 효과가 적습니다. 다음 스트림부터 적용됩니다.
 settings-repair-window-auto = 손실 복구: 자동
 settings-repair-window-off = 손실 복구: 끄기

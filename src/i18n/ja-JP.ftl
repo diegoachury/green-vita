@@ -130,6 +130,7 @@ settings-xhome-auto-sub = 次回の本体配信から、混雑状況と推奨ビ
 settings-xhome-adaptive = Auto Balancer · xHome (試験的)
 settings-xhome-adaptive-sub = 配信開始時から、TWCCでビットレートの調整を本体に要求します。上限は5000 kbps、手動の上限がそれより低い場合はその値です。
 settings-xhome-lab-sub = 次回の本体配信でのみ、開始60秒から120秒の間、受信速度を制限します。途切れることがあります。
+settings-xhome-next-cap-sub = 前回の本体配信から提案された上限です。オンにすると次回の本体配信で一度だけ使います。手動の上限は変わりません。
 settings-bitrate = 映像ストリームの上限（左右で変更）。弱いWi-Fiで映像が崩れる場合は下げてください。画面は960x544なので、約5000 kbps以上はあまり変わりません。次のストリームから適用。
 settings-repair-window-auto = 欠損修復: 自動
 settings-repair-window-off = 欠損修復: オフ
