@@ -2,7 +2,21 @@
 
 **Plan de validación para xHome · base [v0.5.47](https://github.com/michalkrol/green-vita/releases/tag/v0.5.47) · a00fe5c · 19 de diciembre de 2026**
 
-La sesión de «Mi consola» con una Series X a través de un teléfono ya funciona según la prueba del jugador. El síntoma es el retraso al degradarse la conexión. La prioridad es reducir el tiempo entre pulsar un botón y ver la respuesta, y volver al tiempo normal tras una caída de capacidad. Mantener la ruta de conexión actual, el modo LAN y xCloud. No se ha desplegado ninguna optimización.
+La sesión de «Mi consola» con una Series X a través de un teléfono ya funciona según la prueba del jugador. El síntoma es el retraso al degradarse la conexión. La prioridad es reducir el tiempo entre pulsar un botón y ver la respuesta, y volver al tiempo normal tras una caída de capacidad. Mantener la ruta de conexión actual, el modo LAN y xCloud. La compilación de diagnóstico registra recomendaciones y deja el flujo sin cambios.
+
+## Estado de la rama de prueba
+
+La versión experimental 0.5.47-auto.1 añade **Auto Balancer** en Configuración → Video. Está desactivado por defecto y se aplica a la siguiente sesión de Mi consola. Su función es observar. Conserva los valores manuales y el comportamiento de xCloud. El límite numérico máximo manual es 8000 kbps. La señal se solicita a 1280 × 720 y 60 fps y se presenta en 960 × 544. El límite de video no garantiza una tasa de cuadros.
+
+La [lógica en Rust](../src/pipeline/auto_balancer.rs) ignora el arranque de cinco muestras mediante el receptor y separa dos señales que pueden coincidir.
+
+- La presión estimada requiere un pico de cola de 120 ms o más y daño de ensamblaje o deriva de al menos 50 ms. Exige tres coincidencias en cinco muestras útiles. El tiempo de cola incluye trabajo del receptor, por lo que la causa sigue abierta.
+- La presión local indica desbordamiento de la cola del decodificador. No se descarta la señal anterior cuando ambas coinciden.
+- El límite propuesto para otra conexión empieza en el menor de 5000 y el límite manual positivo. Baja alrededor de un 30 % por episodio, en múltiplos de 100 kbps, hasta 500 o el ajuste manual inferior. Diez filas útiles sin coincidencias cierran el episodio. Puede subir 500 kbps tras 60 muestras aptas con actividad suficiente. Este valor es una simulación y no modifica el límite negociado ni las preferencias.
+
+Al salir desde el menú rápido, guardar el CSV antes de iniciar otra sesión. Las columnas nuevas son `requested_cap_kbps`, `auto_next_cap_kbps` (cero si se desactivó), `auto_pressure` y `auto_local`. En el cliente base la columna de caudal reflejaba el intervalo anterior. En la rama se calcula antes de recoger la muestra. Los diagnósticos antiguos pueden reproducirse localmente, teniendo en cuenta esa diferencia y que el CSV no proporciona la duración exacta de cada ventana.
+
+Antes de activar cambios en vivo, comparar la opción TWCC permanente con el control original bajo el mismo límite y una reducción reproducible de ancho de banda. Evaluar episodios y antelación en cinco trazas independientes como mínimo. Medir también la carga del receptor y repetir la LAN sin activar recomendaciones erróneas. Para medir latencia extremo a extremo usar una cámara externa y comparar el candidato con el mejor límite manual. Para p95 usar al menos 400 pulsaciones por condición y cuantificar variación entre sesiones. Tratar los tamaños de muestra menores del borrador original como exploratorios.
 
 ## Primera prueba con la versión instalada
 
@@ -27,7 +41,7 @@ La sesión de «Mi consola» con una Series X a través de un teléfono ya funci
 
 Como contraste opcional, habilitar `dev_tools` en una compilación de prueba y usar [Latency test](../src/api/streaming/rtc/probe.rs) desde el inicio estático de Xbox. La sonda acciona la guía y detecta un cambio de tamaño del video. Usar solo muestras válidas de `probe_ms`. La sonda acaba antes de decodificar y mostrar, y puede confundirse con movimiento. La cámara es la referencia de extremo a extremo.
 
-## Cambios propuestos en orden
+## Hipótesis de trabajo iniciales para fases posteriores
 
 1. **Medir antes de adaptar.** Aprovechar el CSV por segundo. Añadir tipo de sesión, límite solicitado, presencia del límite en la oferta, tiempo de espera antes de enviar controles y señal de congestión con validez. Medir los intervalos entre presentaciones para contar pausas mayores de 250 ms. Mantener el registro en RAM y medir su coste. Conservar la cadencia de [controles](../src/api_xbox/streaming/rtc/protocol.rs) de 4 ms mínimos con cambios y 16 ms sin cambios. Probar pulsaciones cortas, liberaciones y stick sostenido.
 2. **Perfil móvil voluntario para xHome.** En [ajustes](../src/settings.rs) separar el límite móvil del habitual. [La sonda actual](../src/shell/netprobe.rs) consulta el puerto 80 de la puerta de enlace. Un teléfono cercano puede responder rápido con una red celular congestionada. Con RTT local de 10 ms y entradas sintéticas de 0,2, 1 y 3 Mbps recomienda respectivamente 1000, 1500 y 5000 kbps. Evitar usar ese dato para inferir la ruta completa. Como hipótesis, elegir un escalón de hasta el 70 % de la menor capacidad sostenida medida de forma independiente entre descarga móvil y subida de casa. Si se desconoce, ofrecer 1500 como ensayo manual. Si no cabe 500, advertir. El caudal de video recibido por sí solo no indica capacidad libre.
@@ -60,18 +74,19 @@ Desde la raíz del fork con Rust estable y el archivo de referencia del reposito
 work=$(mktemp -d)
 rustc --edition=2024 --test tools/xhome_baseline.rs -o "$work/baseline"
 "$work/baseline" --nocapture --test-threads=1
-"$work/baseline" --ignored
+rustc --edition=2024 --test src/pipeline/auto_balancer.rs -o "$work/auto"
+"$work/auto"
 ```
 
-- **PASS** en 21 pruebas locales, incluidas las de SDP, recomendación, cola y lectura de la [captura de Chrome por Wi-Fi](../testdata/README-chrome-wifi.md). El adaptador sustituye solo la consulta de IP de la Vita. Sobre 45 436 paquetes y 179 segundos completos, la carga útil de video promedia 2033 kbps y el p95 por segundo es 4059 kbps. Supera 1500 kbps en 110 segundos. Es una captura fija sin respuesta adaptativa a un nuevo límite. No permite estimar el retardo del jugador.
-- **FAIL** al ejecutar por separado el caso `h264_cap_when_video_is_the_last_media_section` en 0.5.47. [La función de SDP](../src/api_xbox/streaming/rtc/sdp.rs) inserta el límite al encontrar otra sección `m=`. Si H.264 es la última sección, no escribe el límite. El [cliente](../src/api/streaming/rtc/peer.rs) agrega video antes de audio. Verificar el orden efectivo en la oferta y el caudal observado antes de vincular el caso al problema real.
-- **PASS** en las 22 pruebas con una modificación temporal fuera del fork. Para reproducir en una copia de trabajo, añadir al final del bucle de `cap_video_bitrate`, justo antes de `let mut result = output.join(newline);`, el siguiente bloque. Recompilar y ejecutar `"$work/baseline" --include-ignored`. La comprobación cubre la presencia de las líneas. Falta validar la negociación real y el respeto del límite por la consola.
+Para reproducir sin enviar datos, usar [el ejemplo local](examples/replay_xhome.rs). Pasar el CSV y el límite configurado en kbps. Sustituir 5000 por el valor real en esa sesión.
 
-```rust
-if in_video && video_has_h264 && !injected && max_kbps > 0 {
-    output.push(format!("b=AS:{max_kbps}"));
-    output.push(format!("b=TIAS:{}", u64::from(max_kbps) * 1000));
-}
+```sh
+rustc --edition=2024 docs/examples/replay_xhome.rs -o "$work/replay"
+"$work/replay" metrics.csv 5000 > "$work/decisions.csv"
 ```
 
-- **NOT_RUN** para compilación VPK, pruebas de red con tráfico real o emulado y comparación de latencia en hardware. La versión instalada permanece intacta.
+Las filas de salida conservan el segundo y los cuadros presentados. `pressure` y `local` pueden estar activos al mismo tiempo. `next_kbps` es una recomendación simulada para otra conexión. En particular, interpretar un cambio de 5000 a 3500 como una hipótesis que debe compararse en otra partida con el límite realmente aplicado.
+
+- La versión base fallaba si la sección H.264 cerraba la oferta SDP. La rama incluye una corrección de ese caso y ejecuta las 22 pruebas de base. La oferta habitual termina con otra sección, por lo que el fallo aislado no explica el retraso observado.
+- Las 13 pruebas del clasificador usan secuencias sintéticas. Las pruebas de host no sustituyen una partida.
+- Se conserva el cliente original en el dispositivo. Las mediciones de una compilación nueva requieren una prueba de hardware independiente.
