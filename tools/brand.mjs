@@ -21,7 +21,7 @@ assert.deepEqual(mark, paths(base + '.svg'))
 const area = 'static/sce_sys/livearea/contents/'
 const sizes = [
   ['static/sce_sys/icon0.png', 128, 128, 90],
-  [area + 'startup.png', 280, 158, 146],
+  [area + 'startup.png', 280, 158, 118],
   [area + 'bg0.png', 840, 500, 0],
   ['assets/greenvita-51.png', 88, 72, 84, true],
 ]
@@ -34,7 +34,8 @@ function raster(paths, jobs) {
     c.width = w
     c.height = h
     const ctx = c.getContext('2d')
-    ctx.translate(w/2, h/2)
+    // LiveArea draws Iniciar over the bottom 40 px of the 280 x 158 gate.
+    ctx.translate(w/2, w === 280 ? 59 : h/2)
     if (width) {
       ctx.scale(width/410.7, width/410.7)
       ctx.translate(-250.85, -218.75)
