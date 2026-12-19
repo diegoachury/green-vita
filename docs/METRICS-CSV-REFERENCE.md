@@ -1,6 +1,6 @@
 # Metrics CSV reference
 
-**File:** `ux0:data/xcloud-rust/metrics.csv`. One row per second of each stream, kept in memory and written when the stream ends (`// session_duration_s=…` footer line per session).
+**File:** `ux0:data/greenvita-lab/metrics.csv` (greenvita-51) / `ux0:data/xcloud-rust/metrics.csv` (GreenVita). One row per second of each stream, kept in memory and written when the stream ends (`// session_duration_s=…` footer line per session).
 **Source of truth:** `columns()` in `src/streaming/video/metrics_log.rs` (96 columns, in this order). Each metric is declared once in `video_metrics!` (`src/streaming/video/metrics.rs`) with a kind:
 - **counter**: summed or maxed during the second, then reset (most columns; "max" means the maximum within that second);
 - **gauge**: the latest value, reset at session start (`pli_idr_ms_last`, `pli_idr_ms_max`, `dec_lag`, `repair_budget_us`);

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/greenvita.svg" alt="GreenVita" width="220">
+  <img src="assets/brand/logo-xbox-51.svg" alt="greenvita-51" width="220">
 </p>
 
-<h1 align="center">GreenVita</h1>
+<h1 align="center">greenvita-51</h1>
 
 <p align="center">
   Xbox Cloud Gaming and Xbox Remote Play (home console streaming) on PlayStation Vita.
@@ -16,12 +16,9 @@
   <img alt="Xbox Cloud Gaming" src="https://img.shields.io/badge/Xbox-Cloud%20Gaming-107c10?style=for-the-badge&logo=xbox&logoColor=white">
 </p>
 
-> [!NOTE]
-> **About this fork:** this GreenVita fork focuses on **local console
-> streaming (xHome)**: streaming from your own Xbox over the local network.
-> Both modes are tested on hardware: home streaming from an Xbox One and
-> Xbox Cloud Gaming. Lost video packets are re-requested from the sender
-> (NACK/RTX), and the stream adapts its repair wait to your connection.
+**greenvita-51** is an experimental fork of [GreenVita](https://github.com/michalkrol/green-vita).
+It updates GreenVita Lab (`GVLAB0001`) and keeps its existing data separate from
+the upstream app. [Guía de uso y pruebas](docs/GREENVITA-LAB.md) · [Guía visual](docs/identidad.html)
 
 ## Install
 
@@ -32,37 +29,25 @@ You need a homebrew-enabled PS Vita with VitaShell and a Microsoft account:
 - **Cloud:** a Game Pass subscription that includes Xbox Cloud Gaming, in a
   country where it is available.
 
-1. Download `green-vita.vpk` from the
-   [latest release](https://github.com/michalkrol/green-vita/releases/latest).
+1. Build `greenvita-51.vpk` with `make vpk` from this branch or use its verified test artifact.
 2. Transfer the VPK to the Vita.
 3. Install it with VitaShell.
-4. Launch GreenVita and complete the device-code sign-in.
+4. Launch greenvita-51 and complete the device-code sign-in.
 
 > [!IMPORTANT]
-> Enable **Unsafe Homebrew** in HENkaku Settings. GreenVita needs access to the
+> Enable **Unsafe Homebrew** in HENkaku Settings. greenvita-51 needs access to the
 > Vita hardware video-decoder module.
 
-## Recommended: Wi-Fi Turbo plugin
+## Optional network testing
 
-For local streaming, install [Wi-Fi Turbo for PS Vita](https://github.com/juanjsebgarcia/vita-turbo-wifi) — a taiHEN plugin that
-fixes the Vita's 2011-era Wi-Fi defaults. 
-
-This directly addresses GreenVita's main remaining video issue: our captures
-show the console's over-the-air delivery can be lossless — damaged frames and
-micro-freezes come from the Vita's own 2.4 GHz radio behaviour (power-save
-stalls of 100–200 ms, 20 MHz airtime saturation). Wi-Fi Turbo removes exactly
-those.
-
-Recommended while streaming: **Max performance** power profile, **40 MHz on**
-if your access point offers a 40 MHz 2.4 GHz channel (**turn it off in congested
-areas** - 20MHz will perform better in WiFi-dense areas), Bluetooth off. 
-Configure your Access Point to least crowded channel (1, 6 or 11). 
-It is an independent project (firmware 3.60–3.74) with its own installer — see its README. 
-Unrelated to GreenVita; install it separately.
+[Wi-Fi Turbo for PS Vita](https://github.com/juanjsebgarcia/vita-turbo-wifi) is an
+independent taiHEN plugin. Its effect on greenvita-51 has not been measured.
+Keep the Wi-Fi configuration fixed when comparing builds. Local decoder
+overflows can also cause freezes, even with minimal packet loss.
 
 ## Settings
 
-All settings are saved in `ux0:data/xcloud-rust/settings.json`.
+All settings are saved in `ux0:data/greenvita-lab/settings.json`.
 
 ### Settings screen
 
@@ -81,10 +66,10 @@ All settings are saved in `ux0:data/xcloud-rust/settings.json`.
 
 ### Advanced settings (settings.json only)
 
-GreenVita writes the file on every start with every key present (empty ones
+greenvita-51 writes the file on every start with every key present (empty ones
 as `null`), so to use an advanced setting you only replace its value, e.g.
 `"region_bypass_ip": null` becomes `"region_bypass_ip": "203.0.113.7"` (keep
-the quotes). Edit it over FTP while GreenVita is closed. If the app cannot
+the quotes). Edit it over FTP while greenvita-51 is closed. If the app cannot
 read the file, it keeps it as `settings.invalid.json` and starts with
 defaults. Keys left over from older versions are ignored, but a
 mistyped value (e.g. `"twcc_feedback": "Autto"`) also counts as unreadable:
@@ -108,8 +93,8 @@ fix it in `settings.invalid.json` and copy it back.
 
 During a stream a HUD line shows fps, decode/drop counters and handshake
 state (see [docs/HUD-REFERENCE.md](docs/HUD-REFERENCE.md)). Each session
-appends one row/second to `ux0:data/xcloud-rust/metrics.csv`
-(94 columns — [docs/METRICS-CSV-REFERENCE.md](docs/METRICS-CSV-REFERENCE.md)).
+writes the latest session at one row per second to `ux0:data/greenvita-lab/metrics.csv`
+([docs/METRICS-CSV-REFERENCE.md](docs/METRICS-CSV-REFERENCE.md)).
 Streaming design notes: [docs/DESIGN-NOTES.md](docs/DESIGN-NOTES.md).
 
 
@@ -117,7 +102,7 @@ Streaming design notes: [docs/DESIGN-NOTES.md](docs/DESIGN-NOTES.md).
 
 ### 1. Install VitaSDK
 
-GreenVita follows the official [VitaSDK/VDPM setup](https://github.com/vitasdk/vdpm).
+greenvita-51 follows the official [VitaSDK/VDPM setup](https://github.com/vitasdk/vdpm).
 On Arch Linux, install the host tools first:
 
 ```sh
@@ -163,7 +148,7 @@ for its complete command reference.
 
 ### 3. Build the VPK
 
-From the GreenVita repository:
+From the greenvita-51 repository:
 
 ```sh
 make vpk
@@ -172,7 +157,7 @@ make vpk
 The Makefile supplies the required Vita Rust flags. The resulting package is:
 
 ```text
-target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
 ```
 
 <details>
@@ -208,7 +193,7 @@ leave its FTP server running.
 make upload-vpk VITA_IP=192.168.0.103
 ```
 
-This uploads the package to `ux0:/data/green-vita.vpk`; it does not install it.
+This uploads the package to `ux0:/data/greenvita-51.vpk`; it does not install it.
 Open VitaShell and install that file once. To choose another upload directory:
 
 ```sh
@@ -223,7 +208,7 @@ After the VPK is installed:
 make update-run-vita VITA_IP=192.168.0.103
 ```
 
-This rebuilds `eboot.bin`, replaces `ux0:/app/GREENVITA/eboot.bin`, and starts
+This rebuilds `eboot.bin`, replaces `ux0:/app/GVLAB0001/eboot.bin`, and starts
 the application. `make run-vita VITA_IP=...` is an alias for the same command.
 
 > [!CAUTION]
@@ -249,14 +234,14 @@ The destination directory must already exist. Install the VPK before using
   and xHome session handling
 - [Vita Moonlight](https://github.com/xyzz/vita-moonlight), a major reference
   for low-latency streaming and hardware video decoding on the PS Vita
-- PS Vita icon used in the GreenVita logo: "PS Vita" by Mark Davis from
+- PS Vita icon used in the original GreenVita logo: "PS Vita" by Mark Davis from
   [The Noun Project](https://thenounproject.com/icon/ps-vita-203775/)
 - [VitaSDK](https://vitasdk.org/) and the
   [vita-rust](https://github.com/vita-rust) ecosystem
 
-GreenVita is an independent homebrew project and is not affiliated with or
+greenvita-51 is an independent homebrew project and is not affiliated with or
 endorsed by Microsoft, Xbox, Sony, or PlayStation.
 
 ## License
 
-GreenVita is licensed under the [Mozilla Public License 2.0](LICENSE).
+greenvita-51 is licensed under the [Mozilla Public License 2.0](LICENSE).

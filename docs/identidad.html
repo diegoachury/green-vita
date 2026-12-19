@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>greenvita-51 · Guía visual para PS Vita</title>
+<style>
+:root{color-scheme:dark;--lime:#76f242;--action:#187032}
+body{background-color:#0b1210;color:#f7f7f9;font:17px/1.55 system-ui,sans-serif;margin:0}
+main{max-width:840px;margin:auto;padding:48px 24px}
+header,section,figure{display:flex;align-items:center;gap:28px}
+h1,h2,p,figure{margin:0}
+h1{font-size:clamp(2rem,6vw,3.2rem);letter-spacing:-.035em;line-height:1.2}
+h2{font-size:1.25rem;margin-bottom:6px}
+p,figcaption{text-wrap:pretty;color:#c0d2c9;max-width:62ch}
+a{color:var(--lime);text-underline-offset:.25em}
+section{padding:28px 0;border-top:1px solid #36473c;justify-content:space-between}
+header{padding-bottom:36px}
+header img{width:clamp(74px,14vw,128px);border-radius:50%}
+.live{background:url(../static/sce_sys/livearea/contents/bg0.png) center/cover;aspect-ratio:840/500;display:grid;place-items:center}
+.live img{width:33.333%}
+figure{flex-direction:column;gap:10px;margin-bottom:36px}
+figure div{width:100%}
+figcaption{font-size:.92rem;text-align:center}
+strong{color:var(--lime)}
+.controls{color:#fff;padding:12px 24px;background:var(--action);border:2px solid var(--lime);border-radius:14px;white-space:nowrap}
+footer{border-top:1px solid #36473c;padding-top:24px}
+@media(max-width:600px){main{padding:24px 16px}section{align-items:flex-start;flex-direction:column;gap:14px}header{gap:14px}header p{font-size:.91rem}}
+</style>
+<main>
+<header><img src="../static/sce_sys/icon0.png" alt="Monograma 51 dentro de la burbuja"><div><h1>greenvita-51</h1><p>Guía visual para PS Vita · 960 × 544</p></div></header>
+<figure><div class="live"><img src="../static/sce_sys/livearea/contents/startup.png" alt="Botón de inicio con el monograma verde"></div>
+<figcaption>LiveArea a escala. La Vita añade el título y los controles.</figcaption></figure>
+<section><div><h2>Icono de aplicación</h2><p>Centra el monograma de 90 px en un cuadrado negro de 128 px. Deja las esquinas libres para el recorte circular de la Vita.</p></div><img width="128" height="128" src="../static/sce_sys/icon0.png" alt="Icono cuadrado original"></section>
+<section><div><h2>Cabecera</h2><p>Usa el símbolo transparente a 44 × 36 px y deja 8 px de separación antes del título. Mantén la proporción y el verde <strong>#76F242</strong> del original.</p></div><img width="44" height="36" src="../assets/greenvita-51.png" alt="Símbolo al tamaño de la cabecera"></section>
+<section><div><h2>Selección y lectura</h2><p>Sobre el fondo #0B1210, delimita la selección con 2 px de verde lima. Usa #187032 para el relleno con texto blanco. Usa el rojo para alertas, subida y grabación.</p></div><div class="controls">Mi consola</div></section>
+<section><div><h2>Durante la partida</h2><p>La barra compacta ocupa las primeras 40 filas. Evita superponer la marca al juego. Mantén visibles los indicadores al grabar, pausar o tomar una captura.</p></div></section>
+<footer><a href="../assets/brand/logo-xbox-51.svg">SVG con fondo negro</a> · <a href="../assets/brand/logo-xbox-51-transparente.svg">SVG transparente</a></footer>
+</main></html>

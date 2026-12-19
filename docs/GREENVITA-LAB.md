@@ -1,6 +1,10 @@
-# GreenVita Lab para Xbox remota
+# greenvita-51 para Xbox remota
 
-La compilación de prueba 0.5.47-auto.5 de GitHub Actions usa el identificador `GVLAB0001` y el directorio `ux0:data/greenvita-lab/`. Tiene su propia sesión de Microsoft, configuración y registros. Deja la aplicación oficial instalada. Si compilas con Cargo por tu cuenta, reproduce el paso de aislamiento del [flujo de pruebas](../.github/workflows/xhome-test.yml) antes de generar el VPK. Un build local normal conserva la identidad original.
+Desde 0.5.47-auto.6, greenvita-51 actualiza GreenVita Lab con el mismo identificador `GVLAB0001` y el mismo directorio `ux0:data/greenvita-lab/`. El paquete `greenvita-51.vpk` mantiene esta separación tanto al compilar en local como en GitHub Actions. La aplicación oficial conserva sus propios datos y su icono.
+
+## Identidad visual
+
+Abre la [guía de estilo](identidad.html) en un navegador desde una copia local del proyecto. Los dos SVG originales están en [assets/brand](../assets/brand/). El símbolo se exporta con escala uniforme. Para regenerar el icono, los dos recursos de LiveArea y la cabecera, ejecuta `node tools/brand.mjs` con Node 22.2 o posterior y Chrome o Chromium. Puedes especificar la ruta del navegador con la variable `CHROME`. Los PNG están incluidos en el repositorio y no se rasterizan en la Vita.
 
 ## Barra superior y acciones táctiles
 
@@ -13,14 +17,14 @@ Activa **Configuración → Diagnóstico → Overlay de depuración → FPS, red
 | Cámara | Guardar una imagen PNG de 960 × 544 con la barra de indicadores en el mismo directorio del MKV. Tomar una captura requiere copiar un cuadro completo. El icono cambia a verde al guardar o rojo si falla. |
 | Flecha | Plegar o desplegar la barra. Se bloquea durante la captura, la grabación y su pausa. La barra vuelve a mostrarse al iniciar desde el menú rápido. |
 
-Las flechas roja y azul muestran el tráfico enviado y recibido por el socket de la sesión. El icono de video indica el bitrate de video y el de pulso indica GAP. En 0.5.47-auto.5, las velocidades usan bits por segundo. La vista completa presenta diagnósticos adicionales bajo la barra. La captura PNG incluye la barra compacta y prescinde de los diagnósticos ampliados.
+Las flechas roja y azul muestran el tráfico enviado y recibido por el socket de la sesión. El icono de video indica el bitrate de video y el de pulso indica GAP. Desde 0.5.47-auto.5, las velocidades usan bits por segundo. La vista completa presenta diagnósticos adicionales bajo la barra. La captura PNG incluye la barra compacta y prescinde de los diagnósticos ampliados.
 
 ## Grabar una partida en la Vita
 
-1. Abre GreenVita Lab e inicia sesión. Durante el juego mantén SELECT y pulsa START, o usa el atajo elegido en Configuración.
+1. Abre greenvita-51 e inicia sesión. Durante el juego mantén SELECT y pulsa START, o usa el atajo elegido en Configuración.
 2. Elige **Grabar partida y audio · MKV**. La partida vuelve al primer plano. `REC ...` indica que se espera un cuadro completo de referencia y `REC` confirma la captura activa. Se puede solicitar un cuadro clave a la Xbox a través del mecanismo normal de recuperación.
 3. Abre de nuevo el menú y elige **Detener grabación**. Antes de salir espera a ver **Grabación guardada**. Si aparece `REC !`, revisa el espacio y la tarjeta. Se puede volver a intentar desde esa misma fila.
-4. Busca los archivos `GreenVita-*.mkv` en `ux0:data/greenvita-lab/recordings/` con VitaShell. No necesitas conectar un cable, tener un Mac encendido ni instalar un plugin para grabar.
+4. Busca los archivos `greenvita-51-*.mkv` en `ux0:data/greenvita-lab/recordings/` con VitaShell. No necesitas conectar un cable, tener un Mac encendido ni instalar un plugin para grabar.
 
 El archivo incluye la señal H.264 y el audio Opus recibidos de Xbox, incluyendo conversaciones o notificaciones que se transmitan. No se activa automáticamente ni se envían archivos fuera de la Vita. El punto de captura está antes de la cola del decodificador. La tercera pista contiene los indicadores en formato ASS, marcada por defecto y alineada en la parte superior. Un reproductor con soporte de ASS puede mostrarla y ocultarla. El aspecto exacto y la tipografía dependen del reproductor. El video conserva los cuadros enviados por Xbox. Los botones táctiles, los menús locales y los tirones causados solo por la presentación en la Vita quedan fuera de esa pista de video. Puede haber huecos cuando se pierde video en la red. Tras detectar un cuadro dañado, se omiten cuadros dependientes hasta recibir otro IDR. La alineación inicial del audio se estima a partir de la llegada de la primera muestra. Falta evaluar la sincronía en partidas largas.
 
@@ -105,3 +109,17 @@ Claude Code con Fable 5.2 recibió siete series de contadores por intervalo, el 
 Se recuperó el registro por evento de la prueba a 2500 y se cotejaron sus 318 líneas de desbordamiento con las guardadas durante el ensayo. En la sesión entera hubo 154 llegadas de IDR, 285 rechazos con ocultación y 33 congelaciones por desbordamiento. En 96 de las 107 solicitudes retenidas ya se había detectado un rechazo con ocultación desde la última llegada de IDR. Después de 106 de esas 107 retenciones se observó otro IDR. Solo una vez llegó antes de los 280 ms medidos desde el IDR anterior. Esto reduce la prioridad de cancelar solicitudes. El orden de los mensajes del registro no permite saber la secuencia RTP del cuadro rechazado, si el IDR se aceptó ni si la petición salió del socket. Conservar la política actual mientras se investiga.
 
 Para reproducir el análisis local, usa `python3 docs/examples/inspect_recovery.py decoder-drain.txt recovery.csv partida.mkv`. Puedes pasar uno o varios archivos. En recovery.csv compara las marcas RTP con el último IDR admitido y separa los tiempos de decodificación de cuadros clave y normales. Revisa primero los eventos perdidos por contención o límite de memoria. El programa imprime solo contadores. Requiere ffprobe para procesar video. Clasifica como candidatos los cuadros en los que todas las particiones VCL observadas son de tipo 1 con nal_ref_idc igual a cero. La grabación puede omitir intervalos dañados. El análisis no descarta cuadros de la partida ni modifica el archivo.
+
+## Rendimiento en el hardware de la Vita
+
+Fable 5.2 revisó el código y siete series de mediciones con CPU a 444 MHz y bus a 222 MHz. En el hotspot se registraron 337 rechazos por cola llena y 42 congelaciones por desbordamiento en 182 intervalos. El percentil 95 de los máximos de decodificación por intervalo alcanzó 30,5 ms. Un cuadro a 60 FPS dispone de 16,7 ms. Esos máximos describen picos y no permiten calcular la latencia del mando.
+
+| Propuesta de software | Estado y comprobación |
+|---|---|
+| Aislar la escritura de MKV y PNG | Pendiente. Reducir la prioridad de los dos hilos y evaluar la reserva previa de memoria para la captura. Vigilar la saturación de la cola de escritura y los tiempos de presentación. |
+| Evitar una copia por datagrama UDP | Implementado en auto.6. Cada datagrama recibido se copia del búfer reutilizable a BytesMut y se mueve a WebRTC. Mantiene los tiempos de recepción y el orden del simulador. Falta medir el efecto en el dispositivo. |
+| Identificar el origen de las peticiones de cuadro clave | Pendiente. Separar daño de red, cola llena, drenaje e inicio de grabación. Medir antes de suprimir peticiones para evitar congelaciones largas. |
+| Esperar actividad del socket | Pendiente. Comparar sondeo con espera acotada sin cambiar el descriptor compartido con Tokio ni retrasar la salida del simulador. |
+| Compartir el cuadro H.264 completo | Pendiente. Compartir memoria entre decodificación y grabación con un límite de bytes y medir la retención cuando la tarjeta escribe lentamente. |
+
+Comparar al menos cinco repeticiones de tres minutos por variante a 5000 kbps en la misma escena, alternando el orden. Repetir primero la misma versión para conocer la variación natural. Medir sin barra, con barra y con barra más grabación y cinco capturas. Repetir la comparación en hotspot. Registrar huecos de presentación, rechazos y congelaciones por minuto, edad local p95 y errores del grabador. Rechazar cambios que aumenten los huecos o rechazos por encima de la variación natural, eleven la edad p95 más de 15 ms, saturen la cola de grabación o dañen los archivos. El contador rtc_cpu_us mide tiempo transcurrido, incluida la espera. La atribución del cambio de caudal a TWCC aún requiere un control con TWCC desactivado.
