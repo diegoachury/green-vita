@@ -1,6 +1,6 @@
 [package]
 name = "greenvita-51"
-version = "0.5.47-auto.7"
+version = "0.5.47-auto.8"
 edition = "2024"
 
 [dependencies]

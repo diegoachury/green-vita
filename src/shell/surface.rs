@@ -130,9 +130,7 @@ impl VitaSurface {
             output.mark_displayed(index, frame.generation);
         }
         self.displayed_video_texture = Some(index);
-        crate::streaming::video::metrics::METRICS
-            .presented
-            .fetch_add(1, Ordering::Relaxed);
+        crate::streaming::video::metrics::presented(std::time::Instant::now());
         self.last_frame_id = frame_id;
         Ok(())
     }

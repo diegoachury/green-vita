@@ -309,6 +309,10 @@ impl App {
                         self.settings.xhome_auto_balance,
                         self.settings.xhome_adaptive,
                         std::mem::take(&mut self.lab_next_kbps),
+                    ).with_idr_admission(
+                        matches!(session.kind, StreamKind::Home),
+                        option_env!("XHOME_LAB") == Some("1"),
+                        self.settings.xhome_idr_admission,
                     ),
                 ) {
                     Ok(streaming) => Ok(AppState::Streaming(streaming)),

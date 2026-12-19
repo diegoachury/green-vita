@@ -36,6 +36,10 @@ jobs:
           /tmp/balance
           rustc --edition=2024 --test tools/recording_test.rs -o /tmp/recording
           /tmp/recording
+          for test in tools/presentation_test src/streaming/video/idr_admission src/api_xbox/streaming/ice_repost; do
+            rustc --edition=2024 --test "$test.rs" -o /tmp/lab-test
+            /tmp/lab-test --test-threads=1
+          done
           rustc --edition=2024 --test src/streaming/input.rs -o /tmp/input
           /tmp/input
           for module in arrivals downlink_lab xhome dashboard recovery; do

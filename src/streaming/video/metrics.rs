@@ -61,6 +61,9 @@ video_metrics! {
     counter decoded: AtomicU64 => u64 = 0;
     counter skipped: AtomicU64 => u64 = 0;
     counter presented: AtomicU64 => u64 = 0;
+    gauge last_present_us: AtomicU64 => u64 = 0;
+    counter present_gap_max_us: AtomicU64 => u64 = 0;
+    counter present_gap_100ms: AtomicU64 => u64 = 0;
     counter replaced: AtomicU64 => u64 = 0;
     counter queue_full: AtomicU64 => u64 = 0;
     counter resyncs: AtomicU64 => u64 = 0;
@@ -189,6 +192,26 @@ video_metrics! {
     counter hud_build_max_us: AtomicU64 => u64 = 0;
 }
 
+/// Count completed gaps at the same two publication sites as presented.
+/// The last timestamp survives CSV drains and is cleared at session startup.
+pub(crate) fn presented(at: std::time::Instant) {
+    static EPOCH: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+    let us = at.saturating_duration_since(*EPOCH).as_micros() as u64 + 1;
+    presented_us(us);
+}
+
+fn presented_us(us: u64) {
+    let last = METRICS.last_present_us.fetch_max(us, Ordering::Relaxed);
+    METRICS.presented.fetch_add(1, Ordering::Relaxed);
+    if last != 0 {
+        let gap = us.saturating_sub(last);
+        METRICS.present_gap_max_us.fetch_max(gap, Ordering::Relaxed);
+        if gap >= 100_000 {
+            METRICS.present_gap_100ms.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 pub(crate) static METRICS_CSV_LOG: LazyLock<Mutex<Option<crate::streaming::video::metrics_log::MetricsCsvLog>>> =
     LazyLock::new(|| Mutex::new(None));
 
@@ -269,3 +292,28 @@ pub fn video_performance_summary() -> String {
         crate::streaming::video::drain::flush();
         crate::pipeline::recovery::flush();
     }
+
+#[cfg(test)]
+pub(super) static TEST_METRICS: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+#[test]
+fn presentation_across_intervals_and_sessions() {
+    let _lock = TEST_METRICS.lock().unwrap();
+    reset_session_metrics();
+    presented_us(5_000_000);
+    assert_eq!(drain_metrics().present_gap_max_us, 0);
+    presented_us(5_099_999);
+    assert_eq!(drain_metrics().present_gap_100ms, 0);
+    presented_us(5_199_999);
+    presented_us(5_216_000);
+    let row = drain_metrics();
+    assert_eq!(row.presented, 2);
+    assert_eq!(row.present_gap_max_us, 100_000);
+    assert_eq!(row.present_gap_100ms, 1);
+    assert_eq!(drain_metrics().present_gap_max_us, 0);
+    reset_session_metrics();
+    presented_us(50_000_000);
+    assert_eq!(drain_metrics().present_gap_max_us, 0);
+    reset_session_metrics();
+}

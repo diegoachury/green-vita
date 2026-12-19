@@ -20,11 +20,14 @@ const RETIRE_DEPTH: usize = 2;
 use std::time::{Duration, Instant};
 use crate::pipeline::decode::{Admission, DecodeScheduler, SchedulerMode};
 
+#[path = "idr_admission.rs"]
+mod idr_admission;
+use idr_admission::{BURST_QUEUE_CAPACITY, IdrAdmission};
+
 // Keep only one compressed frame queued at the default 30 FPS to minimize glass-to-glass
 // latency. Faster streams may still use a larger burst buffer.
 const MAX_PENDING_ACCESS_UNITS: usize = 6;
-/// 0.5.28 `burst_queue` 1: channel capacity and the extra admission depth.
-const BURST_QUEUE_CAPACITY: usize = 12;
+/// 0.5.28 `burst_queue` 1: extra admission depth.
 const BURST_QUEUE_EXTRA: usize = 6;
 /// 0.5.28 `burst_queue` 1: a backlog this deep is caught up at once.
 const BURST_CATCHUP_DEPTH: usize = 3;
@@ -95,6 +98,7 @@ pub(crate) type DecodeResult = Result<DecodedFrame, String>;
 
 pub struct VideoDecodeWorker {
     access_units: Sender<QueuedAccessUnit>,
+    idr_admission: IdrAdmission,
     commands: Sender<DecoderCommand>,
     generation: Arc<AtomicU64>,
     pub(crate) latest_result: Arc<Mutex<Option<DecodeResult>>>,
@@ -175,6 +179,7 @@ impl VideoDecodeWorker {
 
         Ok(Self {
             access_units,
+            idr_admission: IdrAdmission::default(),
             commands,
             generation,
             latest_result,
@@ -185,6 +190,11 @@ impl VideoDecodeWorker {
             jb_boost: Arc::new(AtomicU64::new(0)),
             jb_last_event_ms: Arc::new(AtomicU64::new(0)),
         })
+    }
+
+    /// Session opt-in. Call only for xHome before the first RTP packet.
+    pub(crate) fn enable_xhome_idr_admission(&mut self) {
+        self.idr_admission.enable();
     }
 
     pub fn submit_access_unit(
@@ -231,10 +241,14 @@ impl VideoDecodeWorker {
         // drops stale AUs without decoding or pacing) and never turn the IDR
         // away at the admission limit.
         if is_idr {
-            let stale = self.access_units.len() as u64;
+            let stale = self.access_units.len();
+            if !self.idr_admission.begin_idr(stale) {
+                metrics::METRICS.queue_full.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
             if stale > 0 {
                 self.generation.fetch_add(1, Ordering::AcqRel);
-                metrics::METRICS.au_superseded.fetch_add(stale, Ordering::Relaxed);
+                metrics::METRICS.au_superseded.fetch_add(stale as u64, Ordering::Relaxed);
             }
             let access_unit = QueuedAccessUnit {
                 rtp_ts,
@@ -243,6 +257,9 @@ impl VideoDecodeWorker {
                 generation: self.generation.load(Ordering::Acquire),
                 is_idr,
             };
+            if self.idr_admission.enabled() {
+                return self.try_submit(access_unit);
+            }
             return match self.access_units.send_timeout(access_unit, IDR_SEND_TIMEOUT) {
                 Ok(()) => true,
                 Err(SendTimeoutError::Timeout(_)) => {
@@ -252,15 +269,18 @@ impl VideoDecodeWorker {
                 Err(SendTimeoutError::Disconnected(_)) => false,
             };
         }
-        // burst_queue 0: keep the 0.5.27 hard cap (the channel was 6 deep).
-        if !burst_queue_on() && self.access_units.len() >= MAX_PENDING_ACCESS_UNITS {
+        let Some(depth) = self.idr_admission.depth(self.access_units.len()) else {
+            return false;
+        };
+        // burst_queue 0: keep the 0.5.27 hard cap on useful work.
+        if !burst_queue_on() && depth >= MAX_PENDING_ACCESS_UNITS {
             metrics::METRICS.queue_full.fetch_add(1, Ordering::Relaxed);
             return false;
         }
         if let Admission::RejectQueueFull = self
             .scheduler
             .admit(
-                self.access_units.len(),
+                depth.min(self.access_units.len()),
                 source_frame_duration_us,
                 boost + if burst_queue_on() { BURST_QUEUE_EXTRA } else { 0 },
             )
@@ -279,8 +299,16 @@ impl VideoDecodeWorker {
             generation: self.generation.load(Ordering::Acquire),
             is_idr,
         };
+        self.try_submit(access_unit)
+    }
+
+    fn try_submit(&self, access_unit: QueuedAccessUnit) -> bool {
+        let is_idr = access_unit.is_idr;
         match self.access_units.try_send(access_unit) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.idr_admission.accepted(is_idr);
+                true
+            }
             Err(TrySendError::Full(_)) => {
                 metrics::METRICS.queue_full.fetch_add(1, Ordering::Relaxed);
                 false
@@ -290,12 +318,14 @@ impl VideoDecodeWorker {
     }
 
     pub fn reset_decoder(&self) {
+        self.idr_admission.invalidate();
         self.generation.fetch_add(1, Ordering::AcqRel);
         metrics::METRICS.resets.fetch_add(1, Ordering::Relaxed);
         let _ = self.commands.send(DecoderCommand::Reset);
     }
 
     pub fn begin_resync(&self) {
+        self.idr_admission.invalidate();
         self.generation.fetch_add(1, Ordering::AcqRel);
         metrics::METRICS.resyncs.fetch_add(1, Ordering::Relaxed);
     }
@@ -740,7 +770,7 @@ fn decode_queued_access_unit(
                 }
                 let (texture_index, generation) = direct_target.mark_presented();
                 metrics::METRICS.decoded.fetch_add(1, Ordering::Relaxed);
-                metrics::METRICS.presented.fetch_add(1, Ordering::Relaxed);
+                metrics::presented(presented_at);
                 metrics::METRICS.display_pickup_us.store(0, Ordering::Relaxed);
                 let pipeline_age_us = presented_at
                     .saturating_duration_since(access_unit.queued_at)

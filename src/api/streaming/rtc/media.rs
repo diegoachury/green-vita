@@ -613,6 +613,7 @@ impl VideoReceiver {
         let extras = crate::streaming::video::metrics_log::RowExtras {
             auto_valid: u64::from(valid && self.quality.observe),
             auto_active: u64::from(self.quality.active),
+            idr_admission: self.quality.idr_admission,
             auto_observe: u64::from(self.quality.observe),
             stamp_matched: timing.matched,
             stamp_missed: timing.missed,

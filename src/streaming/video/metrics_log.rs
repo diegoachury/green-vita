@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 pub(crate) struct RowExtras {
     pub(crate) auto_valid: u64,
     pub(crate) auto_active: u64,
+    pub(crate) idr_admission: bool,
     pub(crate) auto_observe: u64,
     pub(crate) stamp_matched: u64,
     pub(crate) stamp_missed: u64,
@@ -131,7 +132,7 @@ impl MetricsCsvLog {
 }
 
 /// Number of CSV columns.
-pub(crate) const COLUMNS: usize = 117;
+pub(crate) const COLUMNS: usize = 120;
 
 /// The CSV columns of one row, name next to value: the header, the row
 /// writer and the tests all come from this one list, so names and values
@@ -251,6 +252,9 @@ fn columns(t_s: u64, s: &MetricsSnapshot, x: &RowExtras) -> [(&'static str, i64)
         ("lab_offered_kbps", x.lab_offered_kbps as i64),
         ("lab_discarded", x.lab_discarded as i64),
         ("lab_queue_max_us", x.lab_queue_max_us as i64),
+        ("idr_admission", i64::from(x.idr_admission)),
+        ("present_gap_max_us", s.present_gap_max_us as i64),
+        ("present_gap_100ms", s.present_gap_100ms as i64),
         ("requested_cap_kbps", x.requested_cap as i64),
         ("auto_next_cap_kbps", x.auto_next_cap as i64),
         ("auto_pressure", i64::from(x.auto_pressure)),
@@ -309,6 +313,7 @@ mod tests {
 
     #[test]
     fn drained_row_carries_nonzero_q_us_for_delayed_stream() {
+        let _lock = super::super::metrics::TEST_METRICS.lock().unwrap();
         // 7b gate test: a synthetic delayed stream must surface a non-zero
         // q_us through the production publish path (METRICS stores) and the
         // drain into a real CSV row. At runtime media.rs status() performs

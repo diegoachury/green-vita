@@ -13,6 +13,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
 
+// Declared here (not in `mod.rs`) so the std-only policy stays a single file
+// that also builds on its own with `rustc --test`.
+#[path = "ice_repost.rs"]
+mod ice_repost;
+use ice_repost::{IceRepost, PostFailure, Verdict};
+
 const STREAM_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(crate) struct XboxStreamingBackend {
@@ -20,7 +26,7 @@ pub(crate) struct XboxStreamingBackend {
     worker: RtcWorker,
     ice_next_poll_at: Instant,
     remote_ice_candidates: HashSet<String>,
-    pending_local_ice_candidates: Vec<RTCIceCandidateInit>,
+    local_ice: IceRepost<RTCIceCandidateInit>,
     ice_post_job: Option<JoinHandle<Result<()>>>,
     ice_poll_job: Option<JoinHandle<Result<Option<Vec<RTCIceCandidateInit>>>>>,
     keepalive_next_at: Instant,
@@ -34,6 +40,8 @@ impl XboxStreamingBackend {
         quality: crate::api::streaming::VideoQuality,
         recording: crate::pipeline::recording::Feed,
     ) -> Result<Self> {
+        // Re-publication after a failed POST is limited to home-console sessions.
+        let local_ice = IceRepost::new(ice_repost::is_xhome_session_path(&stream.session_path()));
         let worker = worker::spawn(
             stream.clone(),
             request_60fps,
@@ -45,7 +53,7 @@ impl XboxStreamingBackend {
             worker,
             ice_next_poll_at: Instant::now(),
             remote_ice_candidates: HashSet::new(),
-            pending_local_ice_candidates: Vec::new(),
+            local_ice,
             ice_post_job: None,
             ice_poll_job: None,
             keepalive_next_at: Instant::now(),
@@ -57,7 +65,7 @@ impl XboxStreamingBackend {
         loop {
             match self.worker.events_rx.try_recv().ok()? {
                 RtcWorkerEvent::LocalCandidates(candidates) => {
-                    self.pending_local_ice_candidates.extend(candidates);
+                    self.local_ice.push(candidates);
                 }
                 RtcWorkerEvent::Status { status } => {
                     return Some(PlaybackBackendEvent::Status(status));
@@ -119,7 +127,9 @@ impl XboxStreamingBackend {
         format!("xCloud session {}", self.stream.session_id)
     }
 
-    pub(crate) async fn stop(self) -> Result<()> {
+    pub(crate) async fn stop(mut self) -> Result<()> {
+        // No candidate may be published once the session is being deleted.
+        self.cancel_ice_post();
         let session_id = self.stream.session_id.clone();
         // Teardown breadcrumb (TODO 16a): the MS API DELETE is the only
         // awaited network call in teardown (bounded 10 s by REQUEST_TIMEOUT);
@@ -150,25 +160,42 @@ impl XboxStreamingBackend {
                     self.ice_post_job = Some(job);
                     return;
                 }
-                PollJob::Done(Ok(())) => {}
+                PollJob::Done(Ok(())) => self.local_ice.on_success(),
                 PollJob::Done(Err(error)) => {
-                    eprintln!("Failed to post local ICE candidates: {error:#}");
+                    let failure = classify_post_failure(&error);
+                    match self.local_ice.on_failure(failure, Instant::now()) {
+                        Verdict::Requeued { attempt, delay } => eprintln!(
+                            "Local ICE candidates never left the device; retry {attempt} in {} ms: {error:#}",
+                            delay.as_millis()
+                        ),
+                        Verdict::Dropped { count, reason } => eprintln!(
+                            "Failed to post local ICE candidates ({count} released, {reason:?}): {error:#}"
+                        ),
+                    }
                 }
             }
         }
 
-        if self.pending_local_ice_candidates.is_empty() {
+        // The policy keeps the batch until the POST settles; the job gets a copy.
+        let Some(batch) = self.local_ice.take_batch(Instant::now()) else {
             return;
-        }
-
-        let stream = self.stream.clone();
-        let candidates = std::mem::take(&mut self.pending_local_ice_candidates);
+        };
+        let candidates: Vec<RTCIceCandidateInit> = batch.iter().map(copy_candidate).collect();
         let count = candidates.len();
+        let stream = self.stream.clone();
         self.ice_post_job = Some(tokio::spawn(async move {
             stream.post_ice_candidates(candidates).await?;
             eprintln!("Posted {count} local ICE candidate(s) to xCloud");
             Ok(())
         }));
+    }
+
+    /// Stops an in-flight publication. Retries are only ever started from
+    /// `maintain`, so with the job aborted nothing can be posted afterwards.
+    fn cancel_ice_post(&mut self) {
+        if let Some(job) = self.ice_post_job.take() {
+            job.abort();
+        }
     }
 
     async fn poll_remote_ice(&mut self) {
@@ -235,5 +262,38 @@ impl XboxStreamingBackend {
         let stream = self.stream.clone();
         self.keepalive_job = Some(tokio::spawn(async move { stream.send_keepalive().await }));
         None
+    }
+}
+
+impl Drop for XboxStreamingBackend {
+    fn drop(&mut self) {
+        self.cancel_ice_post();
+    }
+}
+
+/// Only a failure to establish the connection (DNS, TCP or TLS) proves that
+/// the POST never left the device. The request timeout, an HTTP status, a
+/// body or decode error, the service's error envelope and a cancelled or
+/// panicked task all stay ambiguous: the service may hold the candidates.
+fn classify_post_failure(error: &anyhow::Error) -> PostFailure {
+    let never_connected = error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<reqwest::Error>())
+        .any(|cause| cause.is_connect());
+    if never_connected {
+        PostFailure::NotSent
+    } else {
+        PostFailure::Ambiguous
+    }
+}
+
+/// Field-by-field copy, so nothing here depends on the type deriving `Clone`.
+fn copy_candidate(candidate: &RTCIceCandidateInit) -> RTCIceCandidateInit {
+    RTCIceCandidateInit {
+        candidate: candidate.candidate.clone(),
+        sdp_mid: candidate.sdp_mid.clone(),
+        sdp_mline_index: candidate.sdp_mline_index,
+        username_fragment: candidate.username_fragment.clone(),
+        url: candidate.url.clone(),
     }
 }

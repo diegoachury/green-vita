@@ -5,9 +5,15 @@ pub struct Profile {
     pub observe: bool,
     pub active: bool,
     pub lab_kbps: u32,
+    pub idr_admission: bool,
 }
 
 impl Profile {
+    pub fn with_idr_admission(mut self, home: bool, lab_build: bool, requested: bool) -> Self {
+        self.idr_admission = home && lab_build && requested;
+        self
+    }
+
     pub fn select(home: bool, manual: u32, monitor: bool, enable: bool, lab: u32) -> Self {
         let active = home && enable;
         let lab_kbps = match lab {
@@ -23,6 +29,7 @@ impl Profile {
             observe: home && (monitor || active || lab_kbps != 0),
             active,
             lab_kbps,
+            idr_admission: false,
         }
     }
 }
@@ -58,6 +65,14 @@ impl Timing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn admission_requires_lab_home_and_opt_in() {
+        for mask in 0..8 {
+            let p = Profile::default().with_idr_admission(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
+            assert_eq!(p.idr_admission, mask == 7);
+            assert!(!p.observe && !p.active);
+        }
+    }
     #[test]
     fn cloud_and_manual_are_untouched() {
         for cap in [0, 250, 500, 3500, 8000] {

@@ -14,6 +14,10 @@ use std::{
 };
 
 const DIRECTORY: &str = "ux0:data/greenvita-lab/recordings";
+// 60 video + 50 audio packets/s. The old 96 slots stopped recording
+// after ~0.87 s of blocked storage even far below the 2 MiB payload cap.
+// 384 slots cover ~3 s at 5 Mbps while keeping the byte budget unchanged.
+const QUEUE_PACKETS: usize = 384;
 const QUEUE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PART: u64 = 1024 * 1024 * 1024;
 const ARMED: u8 = 1;
@@ -260,7 +264,7 @@ impl Recording {
     }
     fn start(&mut self, dir: PathBuf) {
         let shared = self.feed.0.clone();
-        let (tx, rx) = mpsc::sync_channel(96);
+        let (tx, rx) = mpsc::sync_channel(QUEUE_PACKETS);
         *shared.resumed_at.lock().unwrap() = None;
         shared.failure.store(0, Relaxed);
         shared.queued.store(0, Relaxed);
@@ -430,6 +434,24 @@ impl Part {
             next_subtitle_ms: 0,
         })
     }
+    // Either track can advance the grid during a missing picture or audio burst.
+    // Emit at most one subtitle per second, even when the second track lags.
+    fn indicators(&mut self, ms: u64, shared: &Shared) -> io::Result<()> {
+        if ms < self.next_subtitle_ms {
+            return Ok(());
+        }
+        use crate::pipeline::dashboard::{device, values};
+        let status = shared.status.lock().unwrap().clone();
+        let row = values(&status, device());
+        let grid = ms / 1000 * 1000;
+        if let Err(e) = self.mux.indicators(grid, 1000, &row.subtitle()) {
+            if e.kind() != io::ErrorKind::InvalidInput {
+                return Err(e);
+            }
+        }
+        self.next_subtitle_ms = grid + 1000;
+        Ok(())
+    }
     fn finish(self) -> io::Result<()> {
         let mut file = self.mux.finish()?;
         file.flush()?;
@@ -509,18 +531,7 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
             Track::Video(h) => {
                 if let Some(ms) = f.video.ms(p.ts) {
                     f.mux.video(ms, h.is_some(), &p.bytes)?;
-                    if ms >= f.next_subtitle_ms {
-                        use crate::pipeline::dashboard::{device, values};
-                        let status = shared.status.lock().unwrap().clone();
-                        let row = values(&status, device());
-                        let grid = ms / 1000 * 1000;
-                        if let Err(e) = f.mux.indicators(grid, 1000, &row.subtitle()) {
-                            if e.kind() != io::ErrorKind::InvalidInput {
-                                return Err(e);
-                            }
-                        }
-                        f.next_subtitle_ms = grid + 1000;
-                    }
+                    f.indicators(ms, shared)?;
                 }
             }
             Track::Audio => {
@@ -533,6 +544,11 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
                 });
                 if let Some(ms) = clock.ms(p.ts) {
                     f.mux.audio(ms, &p.bytes)?;
+                    // Use audio only when the picture is stalled. A final
+                    // Opus padding packet must not create a trailing subtitle.
+                    if ms.saturating_sub(f.video.current()) >= 250 {
+                        f.indicators(ms, shared)?;
+                    }
                 }
             }
         }
@@ -642,6 +658,43 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().ts, 4);
         assert_eq!(rx.try_recv().unwrap().ts, 5);
         assert_eq!(rec.badge(), "REC");
+    }
+    #[test]
+    fn stalled_storage_accepts_three_seconds_at_five_mbps_in_order() {
+        let (rec, _) = pair();
+        let (tx, rx) = mpsc::sync_channel(QUEUE_PACKETS);
+        *rec.feed.0.tx.lock().unwrap() = Some(tx);
+        rec.feed.0.state.store(WRITING, Release);
+        for i in 0..330 {
+            let (track, size) = if i % 11 < 6 {
+                (Track::Video(None), 10_417)
+            } else {
+                (Track::Audio, 320)
+            };
+            rec.feed.offer(track, i, &vec![0; size]);
+        }
+        assert_eq!(rec.badge(), "REC");
+        assert!(rec.feed.0.queued.load(Relaxed) < QUEUE_BYTES);
+        for i in 0..330 {
+            assert_eq!(rx.try_recv().unwrap().ts, i);
+        }
+    }
+    #[test]
+    fn missing_video_keeps_indicators_on_the_audio_grid() {
+        let dir = std::env::temp_dir().join(format!("gv-audio-grid-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let (mut rec, mut tap) = pair();
+        rec.start(dir.clone());
+        tap.video(0, true, Some((1280, 720)), IDR);
+        for i in 0..=110 {
+            rec.feed.audio(960 * i, &[1, 2]);
+        }
+        tap.video(198_000, true, Some((1280, 720)), IDR);
+        rec.close();
+        let path = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        let data = fs::read(path).unwrap();
+        assert_eq!(data.windows(3).filter(|w| *w == b"FPS").count(), 3);
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn congestion_stops_recorder() {

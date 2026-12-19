@@ -99,6 +99,9 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         let transport =
             RtcTransport::bind(&mut peer, config.stun_server, config.route_probe, config.quality.lab_kbps).await?;
         let mut video = VideoReceiver::new(config.decoder, direct_output, config.quality, transport.stats.clone())?;
+        if config.quality.idr_admission {
+            video.decoder.enable_xhome_idr_admission();
+        }
         // Fresh session: clear the per-session metrics and the slip anchor so the first
         // CSV rows cannot report the previous session's values.
         crate::streaming::video::metrics::reset_session_metrics();
