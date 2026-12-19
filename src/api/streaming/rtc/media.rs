@@ -614,6 +614,7 @@ impl VideoReceiver {
             auto_valid: u64::from(valid && self.quality.observe),
             auto_active: u64::from(self.quality.active),
             idr_admission: self.quality.idr_admission,
+            input_priority: self.quality.input_priority,
             auto_observe: u64::from(self.quality.observe),
             stamp_matched: timing.matched,
             stamp_missed: timing.missed,

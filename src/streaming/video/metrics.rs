@@ -153,6 +153,14 @@ video_metrics! {
     counter au_scratch: AtomicU64 => u64 = 0;
     /// 0.5.9: gamepad input packets actually sent per second.
     counter input_sent: AtomicU64 => u64 = 0;
+    counter input_wait_max_us: AtomicU64 => u64 = 0;
+    counter input_changes: AtomicU64 => u64 = 0;
+    counter input_merged: AtomicU64 => u64 = 0;
+    counter input_wait_over_16ms: AtomicU64 => u64 = 0;
+    counter input_service_gap_max_us: AtomicU64 => u64 = 0;
+    counter rx_batch_max_us: AtomicU64 => u64 = 0;
+    counter rx_batch_max_packets: AtomicU64 => u64 = 0;
+    counter rx_batch_yields: AtomicU64 => u64 = 0;
     /// 0.5.12: latency probe result (press -> reaction AU complete, ms) that
     /// landed in this second; 0 = none.
     counter probe_ms: AtomicU64 => u64 = 0;

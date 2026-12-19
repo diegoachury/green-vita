@@ -6,9 +6,15 @@ pub struct Profile {
     pub active: bool,
     pub lab_kbps: u32,
     pub idr_admission: bool,
+    pub input_priority: bool,
 }
 
 impl Profile {
+    pub fn with_input_priority(mut self, home: bool, lab_build: bool, requested: bool) -> Self {
+        self.input_priority = home && lab_build && requested;
+        self
+    }
+
     pub fn with_idr_admission(mut self, home: bool, lab_build: bool, requested: bool) -> Self {
         self.idr_admission = home && lab_build && requested;
         self
@@ -30,6 +36,7 @@ impl Profile {
             active,
             lab_kbps,
             idr_admission: false,
+            input_priority: false,
         }
     }
 }
@@ -65,6 +72,17 @@ impl Timing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn priority_never_implied_by_diagnostics_or_adaptation() {
+        for mask in 0..8 {
+            let home = mask & 1 != 0;
+            let p = Profile::select(home, 5000, true, true, 3500);
+            assert!(!p.input_priority);
+            let q = p.with_input_priority(home, mask & 2 != 0, mask & 4 != 0);
+            assert_eq!(q.input_priority, mask == 7);
+            assert_eq!(Profile { input_priority: false, ..q }, p);
+        }
+    }
     #[test]
     fn admission_requires_lab_home_and_opt_in() {
         for mask in 0..8 {

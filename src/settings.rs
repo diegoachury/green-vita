@@ -201,6 +201,8 @@ pub struct Settings {
     pub xhome_adaptive: bool,
     /// Independent Lab experiment. Never implied by monitoring or TWCC.
     pub xhome_idr_admission: bool,
+    /// xHome Lab only. Check for new input during long receive bursts.
+    pub xhome_input_priority: bool,
     /// Shows internal stream/session state on the `Streaming` screen. Off by default.
     pub stream_debug_mode: StreamDebugMode,
     /// Home-console LAN IPv4 override (e.g. "192.168.0.123"). When set, home-stream ICE
@@ -312,6 +314,7 @@ impl Default for Settings {
             xhome_auto_balance: false,
             xhome_adaptive: false,
             xhome_idr_admission: false,
+            xhome_input_priority: false,
             repair_window: RepairWindow::default(),
             twcc_feedback: TwccFeedback::default(),
             probe_button: 0,

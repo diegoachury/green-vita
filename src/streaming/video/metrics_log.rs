@@ -18,6 +18,7 @@ pub(crate) struct RowExtras {
     pub(crate) auto_valid: u64,
     pub(crate) auto_active: u64,
     pub(crate) idr_admission: bool,
+    pub(crate) input_priority: bool,
     pub(crate) auto_observe: u64,
     pub(crate) stamp_matched: u64,
     pub(crate) stamp_missed: u64,
@@ -132,7 +133,7 @@ impl MetricsCsvLog {
 }
 
 /// Number of CSV columns.
-pub(crate) const COLUMNS: usize = 120;
+pub(crate) const COLUMNS: usize = 129;
 
 /// The CSV columns of one row, name next to value: the header, the row
 /// writer and the tests all come from this one list, so names and values
@@ -219,6 +220,15 @@ fn columns(t_s: u64, s: &MetricsSnapshot, x: &RowExtras) -> [(&'static str, i64)
         ("rx_gap_max_us", s.rx_gap_max_us as i64),
         ("au_scratch", s.au_scratch as i64),
         ("input_sent", s.input_sent as i64),
+        ("input_priority", i64::from(x.input_priority)),
+        ("input_wait_max_us", s.input_wait_max_us as i64),
+        ("input_changes", s.input_changes as i64),
+        ("input_merged", s.input_merged as i64),
+        ("input_wait_over_16ms", s.input_wait_over_16ms as i64),
+        ("input_service_gap_max_us", s.input_service_gap_max_us as i64),
+        ("rx_batch_max_us", s.rx_batch_max_us as i64),
+        ("rx_batch_max_packets", s.rx_batch_max_packets as i64),
+        ("rx_batch_yields", s.rx_batch_yields as i64),
         ("probe_ms", s.probe_ms as i64),
         ("dec_lag", s.dec_lag),
         ("dec_drains", s.dec_drains as i64),

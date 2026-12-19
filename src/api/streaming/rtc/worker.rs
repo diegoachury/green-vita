@@ -60,8 +60,10 @@ enum RtcWorkerCommand {
     Stop,
 }
 
+#[derive(Default)]
 struct SampledGamepadFrame {
     frame: GamepadFrame,
+    changes: super::service::Changes,
 }
 
 pub struct RtcWorker {
@@ -164,7 +166,11 @@ impl RtcWorker {
             })
             .unwrap_or(true);
         if let Ok(mut latest) = self.latest_gamepad.lock() {
-            *latest = Some(SampledGamepadFrame { frame });
+            let mut changes = latest.take().map(|v| v.changes).unwrap_or_default();
+            if changed {
+                changes.note(Instant::now());
+            }
+            *latest = Some(SampledGamepadFrame { frame, changes });
         }
         if changed {
             GAMEPAD_READY.notify_one();
@@ -285,6 +291,7 @@ async fn run_session<B: super::session::RtcSessionBackend>(
     let mut consecutive_pump_errors = 0u32;
     let mut active_gamepad_pulse: Option<(GamepadFrame, Instant)> = None;
     let mut last_gamepad_sent: Option<(GamepadFrame, Instant)> = None;
+    let mut last_service = Instant::now();
 
     loop {
         if !drain_commands(&mut session, &commands_rx) {
@@ -314,19 +321,31 @@ async fn run_session<B: super::session::RtcSessionBackend>(
             .lock()
             .ok()
             .and_then(|mut latest| latest.take());
+        {
+            use crate::streaming::video::metrics::METRICS;
+            use std::sync::atomic::Ordering::Relaxed;
+            let now = Instant::now();
+            let gap = now.saturating_duration_since(last_service);
+            last_service = now;
+            METRICS.input_service_gap_max_us.fetch_max(gap.as_micros() as u64, Relaxed);
+            if let Some((wait, merged)) = latest.as_ref().and_then(|s| s.changes.measured(now)) {
+                METRICS.input_wait_max_us.fetch_max(wait.as_micros() as u64, Relaxed);
+                METRICS.input_changes.fetch_add(1 + u64::from(merged), Relaxed);
+                METRICS.input_merged.fetch_add(u64::from(merged), Relaxed);
+                if wait >= Duration::from_micros(16_667) {
+                    METRICS.input_wait_over_16ms.fetch_add(1, Relaxed);
+                }
+            }
+        }
         if let Some((pulse, release_at)) = &active_gamepad_pulse {
             if Instant::now() >= *release_at {
                 active_gamepad_pulse = None;
                 // A pulse must have a distinct release packet even when normal controller input
                 // is temporarily suppressed (for example, until Confirm is released).
-                let sampled = latest.unwrap_or_else(|| SampledGamepadFrame {
-                    frame: GamepadFrame::default(),
-                });
+                let sampled = latest.unwrap_or_default();
                 send_sampled_gamepad_frame(&mut session, sampled, &mut last_gamepad_sent, true);
             } else if pulse_started || latest.is_some() {
-                let mut sampled = latest.unwrap_or_else(|| SampledGamepadFrame {
-                    frame: GamepadFrame::default(),
-                });
+                let mut sampled = latest.unwrap_or_default();
                 // Guide/Nexus is currently the only pulsed input. Keep it asserted while normal
                 // gamepad frames continue to flow instead of immediately overwriting the press.
                 sampled.frame.nexus = sampled.frame.nexus.max(pulse.nexus);
@@ -415,6 +434,11 @@ async fn run_session<B: super::session::RtcSessionBackend>(
             return Ok(());
         }
 
+        if session.receive_cut {
+            // The RX channel may have more data even if the OS socket
+            // is now empty. Inspect controls and resume without sleeping.
+            continue;
+        }
         tokio::select! {
             readable = session.transport.socket.readable() => {
                 readable.context("failed waiting for WebRTC UDP socket")?;

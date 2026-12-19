@@ -313,6 +313,10 @@ impl App {
                         matches!(session.kind, StreamKind::Home),
                         option_env!("XHOME_LAB") == Some("1"),
                         self.settings.xhome_idr_admission,
+                    ).with_input_priority(
+                        matches!(session.kind, StreamKind::Home),
+                        option_env!("XHOME_LAB") == Some("1"),
+                        self.settings.xhome_input_priority,
                     ),
                 ) {
                     Ok(streaming) => Ok(AppState::Streaming(streaming)),

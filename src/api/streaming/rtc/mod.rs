@@ -6,6 +6,7 @@ pub(crate) mod peer;
 pub(crate) mod reception_stats;
 pub(crate) mod rtp;
 pub(crate) mod rtx_interceptor;
+mod service;
 pub(crate) mod session;
 pub(crate) mod transport;
 pub(crate) mod probe;

@@ -1,4 +1,4 @@
-use super::ice;
+use super::{ice, service::Batch};
 use crate::api::streaming::rtc::peer::FeedbackPeer as RTCPeerConnection;
 use crate::streaming::video::metrics::METRICS;
 use anyhow::{Context, Result};
@@ -7,7 +7,7 @@ use rtc::sansio::Protocol;
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
 use std::net::{SocketAddr, UdpSocket as StdUdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -42,8 +42,18 @@ pub(crate) struct RtcTransport {
     pub(crate) socket: UdpSocket,
     local_addr: SocketAddr,
     datagrams: Receiver<CapturedDatagram>,
+    stop_rx: Arc<AtomicBool>,
     pub(super) arrivals: crate::pipeline::arrivals::Arrivals,
     pub(super) stats: Arc<LinkStats>,
+}
+
+impl Drop for RtcTransport {
+    fn drop(&mut self) {
+        // A silent UDP peer will never trigger a failing tx.send. Quit even
+        // when recv_from returns WouldBlock forever after disconnect.
+        self.stop_rx.store(true, Ordering::Release);
+        // Dropping datagrams also wakes a sender blocked on a full channel.
+    }
 }
 
 impl RtcTransport {
@@ -206,6 +216,8 @@ impl RtcTransport {
         let (tx, datagrams) = mpsc::sync_channel::<CapturedDatagram>(2048);
         let stats = Arc::new(LinkStats::default());
         let rx = stats.clone();
+        let stop_rx = Arc::new(AtomicBool::new(false));
+        let stopped = stop_rx.clone();
         thread::Builder::new()
             .name("rtc-recv".into())
             .spawn(move || {
@@ -242,7 +254,7 @@ impl RtcTransport {
                 let mut last_rx: Option<Instant> = None;
                 let mut lab = crate::pipeline::downlink_lab::Downlink::<CapturedDatagram>::new(lab_kbps);
                 let mut epoch: Option<Instant> = None;
-                loop {
+                while !stopped.load(Ordering::Acquire) {
                     {
                         let now = Instant::now();
                         METRICS.rx_gap_max_us.fetch_max(
@@ -350,6 +362,7 @@ impl RtcTransport {
             socket,
             local_addr,
             datagrams,
+            stop_rx,
             arrivals: Default::default(),
             stats,
         })
@@ -396,7 +409,12 @@ impl RtcTransport {
         }
     }
 
-    pub(crate) fn receive(&mut self, peer: &mut RTCPeerConnection) {
+    /// True means a work boundary, not that a packet was lost. The next
+    /// receive starts with the next FIFO entry without a readability wait.
+    pub(crate) fn receive(&mut self, peer: &mut RTCPeerConnection, sliced: bool) -> bool {
+        let mut batch = Batch::default();
+        let mut elapsed = Duration::ZERO;
+        let mut yielded = false;
         loop {
             match self.datagrams.try_recv() {
                 Ok(datagram) => {
@@ -419,10 +437,16 @@ impl RtcTransport {
                     }
                     // Perf-plan stage 0 probe: RTC-thread CPU spent in the
                     // WebRTC read path (SRTP decrypt, RTP demux) per second.
+                    let finished = Instant::now();
                     METRICS.rtc_cpu_us.fetch_add(
-                        handle_started.elapsed().as_micros() as u64,
+                        finished.saturating_duration_since(handle_started).as_micros() as u64,
                         Ordering::Relaxed,
                     );
+                    elapsed = batch.completed(handle_started, finished);
+                    if batch.boundary(sliced, elapsed) {
+                        yielded = true;
+                        break;
+                    }
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
@@ -431,5 +455,13 @@ impl RtcTransport {
                 }
             }
         }
+        if batch.count > 0 {
+            METRICS.rx_batch_max_packets.fetch_max(batch.count as u64, Ordering::Relaxed);
+            METRICS.rx_batch_max_us.fetch_max(elapsed.as_micros() as u64, Ordering::Relaxed);
+            if yielded {
+                METRICS.rx_batch_yields.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        yielded
     }
 }

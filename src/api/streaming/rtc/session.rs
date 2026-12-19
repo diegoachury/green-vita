@@ -79,6 +79,9 @@ pub(crate) trait RtcSessionBackend {
 pub(crate) struct RtcSession<B: RtcSessionBackend> {
     pub(crate) peer: RTCPeerConnection,
     pub(crate) transport: RtcTransport,
+    input_priority: bool,
+    burst: super::service::Burst,
+    pub(crate) receive_cut: bool,
     pub(crate) backend: B,
     pub connection_state: RTCPeerConnectionState,
     pub(crate) video: VideoReceiver,
@@ -130,6 +133,9 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         Ok(Self {
             peer,
             transport,
+            input_priority: config.quality.input_priority,
+            burst: Default::default(),
+            receive_cut: false,
             backend,
             connection_state: RTCPeerConnectionState::New,
             video,
@@ -175,7 +181,16 @@ impl<B: RtcSessionBackend> RtcSession<B> {
 
     pub async fn pump(&mut self) -> Result<Vec<RTCIceCandidateInit>> {
         self.transport.flush(&mut self.peer).await;
-        self.transport.receive(&mut self.peer);
+        let sliced = self.input_priority
+            && self.connection_state == RTCPeerConnectionState::Connected;
+        let started = Instant::now();
+        self.receive_cut = self.transport.receive(&mut self.peer, sliced);
+        // On partial bursts only revisit the gamepad/stop commands and
+        // flush outgoing data. Don't run expiry, PLI or NACK for every
+        // partial read. The burst guard bounds uninterrupted deferral.
+        if self.burst.input_only(self.receive_cut, started, Instant::now()) {
+            return Ok(Vec::new());
+        }
         let gathered_candidates = self.handle_peer_events();
         let mut keyframe_requested = self.handle_peer_messages();
         self.video.drain_decoder(&mut keyframe_requested);
