@@ -120,7 +120,9 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand
                 let label = if item == Command::Recording {
                     let rec = &app.state.streaming().unwrap().recording;
                     let key = rec.label();
-                    if matches!(key, "paused-record-error" | "paused-record-saved") {
+                    if key == "paused-record-error" {
+                        format!("{} · {} · {}", i18n.text(key),rec.badge(),i18n.text("paused-record"))
+                    } else if key == "paused-record-saved" {
                         format!("{} · {}", i18n.text(key), i18n.text("paused-record"))
                     } else {
                         i18n.text(key)

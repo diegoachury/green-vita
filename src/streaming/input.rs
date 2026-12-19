@@ -30,10 +30,9 @@ pub struct GamepadFrame {
 }
 
 impl GamepadFrame {
-    /// True when no button is pressed and every axis is inside a small
-    /// deadzone. Used to re-arm input after the pause menu closes: the resume
-    /// button is still held, so input stays blocked until the pad is neutral.
-    pub fn is_neutral(&self) -> bool {
+    /// Require release of every button. Stick drift alone must not block
+    /// the controls forever after leaving the quick menu.
+    pub fn resume_ready(&self, since_resume: std::time::Duration) -> bool {
         let buttons = [
             self.nexus,
             self.menu,
@@ -53,11 +52,12 @@ impl GamepadFrame {
             self.left_trigger,
             self.right_trigger,
         ];
-        buttons.iter().all(|v| *v == 0.0)
-            && self.left_thumb_x_axis.abs() < 0.05
+        let at_rest = self.left_thumb_x_axis.abs() < 0.05
             && self.left_thumb_y_axis.abs() < 0.05
             && self.right_thumb_x_axis.abs() < 0.05
-            && self.right_thumb_y_axis.abs() < 0.05
+            && self.right_thumb_y_axis.abs() < 0.05;
+        buttons.iter().all(|v| *v == 0.0)
+            && (at_rest || since_resume >= std::time::Duration::from_secs(1))
     }
 }
 
@@ -102,6 +102,22 @@ mod menu_combo_tests {
             a: 1.0,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn drift_cannot_lock_the_pad_but_a_held_button_still_blocks() {
+        use std::time::Duration;
+        let mut pad = GamepadFrame::default();
+        assert!(pad.resume_ready(Duration::ZERO));
+        pad.left_thumb_x_axis=0.07;
+        assert!(!pad.resume_ready(Duration::from_millis(999)));
+        assert!(pad.resume_ready(Duration::from_secs(1)));
+        pad.a = 1.0;
+        assert!(!pad.resume_ready(Duration::from_secs(10)));
+        pad.view=1.0;
+        pad.menu=1.0;
+        let mut latched=false;
+        assert!(apply_menu_combo(&mut pad,true,&mut latched));
     }
 
     #[test]

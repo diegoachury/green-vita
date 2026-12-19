@@ -329,7 +329,8 @@ impl VideoReceiver {
         self.rtp.reset_lag_anchor();
     }
 
-    pub(crate) fn request_keyframe(&self, peer: &mut RTCPeerConnection) {        // A PLI needs both identifiers recorded when the remote video track was opened.
+    pub(crate) fn request_keyframe(&self, peer: &mut RTCPeerConnection) -> bool {
+        // A PLI needs both identifiers recorded when the remote video track was opened.
         if let (Some(receiver_id), Some(ssrc)) = (self.receiver_id, self.ssrc)
             && let Some(mut receiver) = peer.rtp_receiver(receiver_id)
         {
@@ -337,8 +338,9 @@ impl VideoReceiver {
                 sender_ssrc: 0,
                 media_ssrc: ssrc,
             };
-            let _ = receiver.write_rtcp(vec![Box::new(pli)]);
+            return receiver.write_rtcp(vec![Box::new(pli)]).is_ok();
         }
+        false
     }
 
     /// 2c (2026-10-30): MANUAL transport-cc feedback — the vendored Recorder

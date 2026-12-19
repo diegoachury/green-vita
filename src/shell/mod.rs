@@ -307,14 +307,17 @@ pub async fn run(mut app: App) -> Result<()> {
         let hud_drawn_by_decoder = crate::shell::direct_present::DIRECT_MODE
             .load(std::sync::atomic::Ordering::Relaxed)
             && surface.direct_framebuffers_active();
+        // The recording badge is independent of the diagnostics switch, including
+        // when direct presentation is disabled or still starting.
+        let overlay_needed = app.settings.stream_debug_mode != crate::settings::StreamDebugMode::Off
+            || app.state.streaming().is_some_and(|s| !s.recording.badge().is_empty());
         let ui_needed = ps_hold.is_some()
             || vita_ime_active
             || app.settings.latency_test_active()
             || !matches!(&app.state, AppState::Streaming(s) if !s.paused)
             // 0.5.47: the stats overlay needs the UI only when the decoder
             // cannot draw it (direct present off, or buffers not up yet).
-            || (app.settings.stream_debug_mode != crate::settings::StreamDebugMode::Off
-                && !hud_drawn_by_decoder)
+            || (overlay_needed && !hud_drawn_by_decoder)
             || !app
                 .state
                 .streaming()
@@ -333,13 +336,7 @@ pub async fn run(mut app: App) -> Result<()> {
             && surface.direct_framebuffers_active();
         crate::shell::direct_present::DECODER_PRESENTS
             .store(decoder_presents, std::sync::atomic::Ordering::Relaxed);
-        hud.update(
-            &app,
-            decoder_presents
-                && (app.settings.stream_debug_mode != crate::settings::StreamDebugMode::Off
-                    || app.state.streaming().is_some_and(|s| !s.recording.badge().is_empty())),
-            UI_SCALE,
-        );
+        hud.update(&app, decoder_presents && overlay_needed, UI_SCALE);
 
         if ui_needed {
             let raw_input = egui::RawInput {
@@ -480,7 +477,7 @@ pub async fn run(mut app: App) -> Result<()> {
 static WAS_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Set when the pause menu closes; input stays blocked until the gamepad is
-/// neutral (see `GamepadFrame::is_neutral`). A single dropped sample is not
+/// neutral (see `GamepadFrame::resume_ready`). A single dropped sample is not
 /// enough -- the resume button is held for ~100 ms, so the 4 ms samples after
 /// it would still leak.
 static BLOCK_UNTIL_NEUTRAL: std::sync::atomic::AtomicBool =
@@ -525,14 +522,12 @@ fn send_stream_gamepad_state(
         return false;
     };
 
-    // After the pause menu closes, block input until the pad is neutral: the
-    // resume button is still held and would otherwise leak into the game.
-    if BLOCK_UNTIL_NEUTRAL.load(std::sync::atomic::Ordering::Relaxed) {
-        if frame.is_neutral() {
-            BLOCK_UNTIL_NEUTRAL.store(false, std::sync::atomic::Ordering::Relaxed);
-        } else {
-            return false;
-        }
+    // Never forward a held resume press to Xbox. The local shortcut must
+    // remain available even if a touch or resting stick prevents neutral.
+    let blocked = BLOCK_UNTIL_NEUTRAL.load(std::sync::atomic::Ordering::Relaxed);
+    let neutral = !blocked || frame.resume_ready(streaming.hint_started_at.elapsed());
+    if blocked && neutral {
+        BLOCK_UNTIL_NEUTRAL.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     // Detect button press edges for latency test mode (square/stopwatch).
@@ -548,6 +543,6 @@ fn send_stream_gamepad_state(
     let mut latched = MENU_COMBO_LATCHED.load(std::sync::atomic::Ordering::Relaxed);
     let fired = crate::streaming::input::apply_menu_combo(&mut frame, select_start, &mut latched);
     MENU_COMBO_LATCHED.store(latched, std::sync::atomic::Ordering::Relaxed);
-    streaming.send_gamepad_frame(frame, settings);
+    if neutral { streaming.send_gamepad_frame(frame, settings); }
     fired
 }

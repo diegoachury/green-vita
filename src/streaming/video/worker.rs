@@ -67,6 +67,7 @@ const PRESENT_GAP_MAX_MS: u64 = 8;
 const PRESENT_WARMUP_FRAMES: u64 = 120;
 
 struct QueuedAccessUnit {
+    rtp_ts: u32,
     data: Vec<u8>,
     queued_at: Instant,
     generation: u64,
@@ -188,6 +189,7 @@ impl VideoDecodeWorker {
 
     pub fn submit_access_unit(
         &self,
+        rtp_ts: u32,
         data: Vec<u8>,
         source_frame_duration_us: Option<u64>,
         is_idr: bool,
@@ -235,6 +237,7 @@ impl VideoDecodeWorker {
                 metrics::METRICS.au_superseded.fetch_add(stale, Ordering::Relaxed);
             }
             let access_unit = QueuedAccessUnit {
+                rtp_ts,
                 data,
                 queued_at: Instant::now(),
                 generation: self.generation.load(Ordering::Acquire),
@@ -270,6 +273,7 @@ impl VideoDecodeWorker {
         }
 
         let access_unit = QueuedAccessUnit {
+            rtp_ts,
             data,
             queued_at: Instant::now(),
             generation: self.generation.load(Ordering::Acquire),
@@ -674,6 +678,11 @@ fn decode_queued_access_unit(
         }
     }
     let decode_call_us = decode_started_at.elapsed().as_micros() as u64;
+    use crate::pipeline::recovery::{note, Kind};
+    let kind = if !matches!(&decode_result, Ok(Ok(_))) {
+        Kind::DecodeError
+    } else if access_unit.is_idr { Kind::IdDecoded } else { Kind::Decoded };
+    note(kind, access_unit.rtp_ts, decode_call_us as u32);
     metrics::METRICS.decode_us.store(decode_call_us, Ordering::Relaxed);
     metrics::METRICS
         .dec_call_max_us

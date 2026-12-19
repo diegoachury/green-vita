@@ -34,7 +34,9 @@ jobs:
           /tmp/balance
           rustc --edition=2024 --test tools/recording_test.rs -o /tmp/recording
           /tmp/recording
-          for module in arrivals downlink_lab xhome dashboard; do
+          rustc --edition=2024 --test src/streaming/input.rs -o /tmp/input
+          /tmp/input
+          for module in arrivals downlink_lab xhome dashboard recovery; do
             rustc --edition=2024 --test "src/pipeline/$module.rs" -o "/tmp/$module"
             "/tmp/$module"
           done

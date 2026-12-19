@@ -16,12 +16,17 @@ use std::{
 const DIRECTORY: &str = "ux0:data/xcloud-rust/recordings";
 const QUEUE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PART: u64 = 1024 * 1024 * 1024;
-const IDLE: u8 = 0;
 const ARMED: u8 = 1;
 const WRITING: u8 = 2;
 const SAVING: u8 = 3;
 const SAVED: u8 = 4;
 const FAILED: u8 = 5;
+const STORAGE_LOW: u8 = 1;
+const STORAGE_QUERY: u8 = 2;
+const QUEUE_FULL: u8 = 3;
+const WRITER: u8 = 4;
+const NO_MEDIA: u8 = 5;
+const IO: u8 = 6;
 
 #[derive(Default, Clone, PartialEq, Eq)]
 struct Headers {
@@ -81,6 +86,7 @@ struct Packet {
 }
 #[derive(Default)]
 struct Shared {
+    failure: AtomicU8,
     state: AtomicU8,
     queued: AtomicUsize,
     request_idr: AtomicBool,
@@ -115,6 +121,7 @@ impl Feed {
             self.0.queued.fetch_sub(size, Relaxed);
         }
         // A partial prediction chain is worse than stopping at the last good packet.
+        self.0.failure.store(QUEUE_FULL, Release);
         self.0.state.store(FAILED, Release);
         port.take();
     }
@@ -138,7 +145,7 @@ impl VideoTap {
     pub(crate) fn damaged(&mut self) {
         self.broken = true;
     }
-    // Return true to request one keyframe through the normal PLI gate.
+    // While arming, retry via the normal PLI gate at most once every two seconds.
     pub(crate) fn video(
         &mut self,
         ts: u32,
@@ -193,7 +200,14 @@ impl Recording {
             ARMED => "REC ...",
             WRITING => "REC",
             SAVING => "SAVE ...",
-            FAILED => "REC !",
+            FAILED => match self.feed.0.failure.load(Acquire) {
+                STORAGE_LOW => "REC ! <64 MiB",
+                STORAGE_QUERY => "REC ! ux0:",
+                QUEUE_FULL => "REC ! FIFO",
+                WRITER => "REC ! RAM",
+                NO_MEDIA => "REC ! IDR",
+                _ => "REC ! I/O",
+            },
             _ => "",
         }
     }
@@ -220,16 +234,21 @@ impl Recording {
     fn start(&mut self, dir: PathBuf) {
         let shared = self.feed.0.clone();
         let (tx, rx) = mpsc::sync_channel(96);
+        shared.failure.store(0, Relaxed);
         shared.queued.store(0, Relaxed);
         shared.request_idr.store(true, Release);
         *shared.tx.lock().unwrap() = Some(tx);
         shared.state.store(ARMED, Release);
         let result = thread::Builder::new()
             .name("mkv-writer".into())
+            .stack_size(256 * 1024)
             .spawn(move || {
                 let result = write_session(&dir, &shared, rx);
                 if let Err(err) = &result {
+                    let _ = shared.failure.compare_exchange(0, IO, AcqRel, Acquire);
                     eprintln!("Recording stopped: {err}");
+                    #[cfg(target_os = "vita")]
+                    crate::streaming::video::drain::note(|| format!("recorder stopped: {err}"));
                 }
                 let mut tx = shared.tx.lock().unwrap();
                 tx.take();
@@ -242,6 +261,7 @@ impl Recording {
         match result {
             Ok(handle) => self.writer = Some(handle),
             Err(_) => {
+                self.feed.0.failure.store(WRITER, Release);
                 self.feed.0.tx.lock().unwrap().take();
                 self.feed.0.state.store(FAILED, Release);
             }
@@ -267,25 +287,51 @@ impl Drop for Recording {
     }
 }
 
-#[cfg(target_os = "vita")]
-fn check_space() -> io::Result<()> {
-    let (mut total, mut free) = (0u64, 0u64);
-    let rc =
-        unsafe { vitasdk_sys::sceAppMgrGetDevInfo(c"ux0:".as_ptr().cast(), &mut total, &mut free) };
-    if rc < 0 || free < 64 * 1024 * 1024 {
-        return Err(io::Error::other(
-            "ux0: free space unavailable or below reserve",
-        ));
+fn require_space(shared: &Shared, free: Option<u64>) -> io::Result<()> {
+    match free {
+        Some(n) if n >= 64 * 1024 * 1024 => Ok(()),
+        Some(_) => {
+            shared.failure.store(STORAGE_LOW, Release);
+            Err(io::Error::other("ux0: below 64 MiB reserve"))
+        }
+        None => {
+            shared.failure.store(STORAGE_QUERY, Release);
+            Err(io::Error::other("ux0: cannot query free space"))
+        }
     }
-    Ok(())
+}
+
+#[cfg(target_os = "vita")]
+fn check_space(shared: &Shared) -> io::Result<()> {
+    use vitasdk_sys::{SceIoDevInfo, sceAppMgrGetDevInfo, sceIoDevctl};
+    let dev = c"ux0:".as_ptr().cast();
+    let mut info: SceIoDevInfo = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        sceIoDevctl(
+            dev,
+            0x3001,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::addr_of_mut!(info).cast(),
+            std::mem::size_of_val(&info) as i32,
+        )
+    };
+    if rc >= 0 && info.max_size > 0 && (0..=info.max_size).contains(&info.free_size) {
+        return require_space(shared, Some(info.free_size as u64));
+    }
+    let (mut total, mut free) = (0u64, 0u64);
+    let rc = unsafe { sceAppMgrGetDevInfo(dev, &mut total, &mut free) };
+    require_space(
+        shared,
+        (rc >= 0 && total > 0 && free <= total).then_some(free),
+    )
 }
 #[cfg(not(target_os = "vita"))]
-fn check_space() -> io::Result<()> {
-    Ok(())
+fn check_space(shared: &Shared) -> io::Result<()> {
+    require_space(shared, Some(u64::MAX))
 }
 
 fn output(dir: &Path) -> io::Result<File> {
-    check_space()?;
     fs::create_dir_all(dir)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -358,13 +404,13 @@ impl Part {
 }
 
 fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Result<()> {
-    check_space()?;
+    check_space(shared)?;
     let mut part: Option<Part> = None;
     let mut next_check = Instant::now() + Duration::from_secs(2);
     while let Ok(p) = rx.recv_timeout(Duration::from_secs(12)) {
         shared.queued.fetch_sub(p.bytes.len(), Relaxed);
         if Instant::now() >= next_check {
-            check_space()?;
+            check_space(shared)?;
             next_check = Instant::now() + Duration::from_secs(2);
         }
         if let Track::Video(Some(h)) = &p.track {
@@ -407,6 +453,10 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
         }
     }
     let Some(f) = part else {
+        shared
+            .failure
+            .compare_exchange(0, NO_MEDIA, AcqRel, Acquire)
+            .ok();
         return Err(io::Error::other("Missing IDR or AVC configuration"));
     };
     f.finish()?;
@@ -430,6 +480,17 @@ mod tests {
         };
         tap.video(0, false, Some((1280, 720)), CONFIG);
         (rec, tap)
+    }
+    #[test]
+    fn space_messages() {
+        let rec = Recording::default();
+        rec.feed.0.state.store(FAILED, Release);
+        let shared = &rec.feed.0;
+        assert!(require_space(shared, None).is_err());
+        assert_eq!(rec.badge(), "REC ! ux0:");
+        assert!(require_space(shared, Some(64 * 1024 * 1024 - 1)).is_err());
+        assert_eq!(rec.badge(), "REC ! <64 MiB");
+        assert!(require_space(shared, Some(64 * 1024 * 1024)).is_ok());
     }
     #[test]
     fn rollover_and_reordering() {
@@ -468,7 +529,7 @@ mod tests {
             rec.feed.audio(1, &vec![0; size]);
             assert_eq!(rec.active(), size == 1);
             rec.feed.audio(2, &[7]);
-            assert_eq!(rec.badge(), "REC !");
+            assert_eq!(rec.badge(), "REC ! FIFO");
         }
     }
     #[test]
@@ -510,7 +571,7 @@ mod tests {
         assert_eq!(rec.label(), "paused-record-error");
     }
     #[test]
-    #[ignore = "synthetic input from tools/recording_smoke.py"]
+    #[ignore = "synthetic input from docs/examples/recording_smoke.py"]
     fn synthetic() {
         let dir = PathBuf::from(std::env::var_os("GV_FIXTURE").unwrap());
         let bytes = fs::read(dir.join("samples.bin")).unwrap();

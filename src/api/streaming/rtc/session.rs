@@ -105,6 +105,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         // Initialize the RAM-buffered metrics CSV log for this session.
         // It outlives the session so the flush at end sees all rows.
         crate::streaming::video::metrics::init_csv_log();
+        crate::pipeline::recovery::start(option_env!("XHOME_LAB") == Some("1") && config.quality.observe);
         // Perf-plan stage 0 probe: log the clocks the app is really running
         // at while streaming (the 444 MHz profile is currently compiled out).
         #[cfg(target_os = "vita")]
@@ -318,15 +319,20 @@ impl<B: RtcSessionBackend> RtcSession<B> {
 
     fn request_keyframe(&mut self, requested: bool, now: Instant) {
         use crate::pipeline::keyframe::Verdict;
+        use crate::pipeline::recovery::{note, Kind};
         use crate::streaming::video::metrics::METRICS;
         let urgent = KEYFRAME_URGENT.swap(false, Ordering::Relaxed);
         match self.keyframe_gate.poll(now, requested, urgent, last_idr_age_ms()) {
             Verdict::Held {
                 newly: true,
                 idr_age_ms,
-            } => crate::streaming::video::drain::note(|| {
-                format!("kf request held: last idr {idr_age_ms}ms ago")
-            }),
+            } => {
+                note(Kind::Held, 0, idr_age_ms as u32);
+                crate::streaming::video::drain::note(|| {
+                    format!("kf request held: last idr {idr_age_ms}ms ago")
+                });
+            }
+            Verdict::Cooldown => note(Kind::Cooldown, 0, u32::from(urgent)),
             Verdict::Send { urgent_in_storm } => {
                 if urgent_in_storm {
                     METRICS.kf_urgent.fetch_add(1, Ordering::Relaxed);
@@ -336,7 +342,8 @@ impl<B: RtcSessionBackend> RtcSession<B> {
                 // Only the RTCP PLI (0.5.10): the control channel's
                 // `videoKeyframeRequested` sent alongside got some requests
                 // answered twice (1.3-1.4 IDRs per request).
-                self.video.request_keyframe(&mut self.peer);
+                let queued = self.video.request_keyframe(&mut self.peer);
+                note(if queued { Kind::PliQueued } else { Kind::PliFailed }, 0, u32::from(urgent_in_storm));
             }
             _ => {}
         }

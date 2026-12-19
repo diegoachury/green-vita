@@ -22,4 +22,5 @@ pub(crate) mod keyframe;
 pub mod media;
 pub mod mkv;
 pub mod recording;
+pub(crate) mod recovery;
 pub mod telemetry;

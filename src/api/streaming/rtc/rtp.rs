@@ -518,6 +518,10 @@ impl VideoRtp {
         self.last_frame_timestamp = Some(au.timestamp);
 
         let unit = inspect_h264_access_unit(&data);
+        use crate::pipeline::recovery::{note, Kind};
+        if unit.has_idr {
+            note(Kind::IdArrival, au.timestamp, data.len() as u32);
+        }
         // Capture complete Xbox frames before the device's decode queue.
         if self.recording.video(au.timestamp, unit.has_idr, unit.resolution, &data) {
             *keyframe_requested = true;
@@ -614,7 +618,12 @@ impl VideoRtp {
                 .idr_bytes
                 .fetch_add(data.len() as u64, Ordering::Relaxed);
         }
-        if !worker.submit_access_unit(data.to_vec(), self.source_frame_duration_us, unit.has_idr) {
+        let accepted = worker.submit_access_unit(au.timestamp, data.to_vec(), self.source_frame_duration_us, unit.has_idr);
+        if !accepted || unit.has_idr {
+            let kind = if accepted { Kind::IdQueued } else if unit.has_idr { Kind::IdRejected } else { Kind::Rejected };
+            note(kind, au.timestamp, METRICS.jb_depth.load(Ordering::Relaxed) as u32);
+        }
+        if !accepted {
             stats.dropped = stats.dropped.saturating_add(1);
             self.on_decode_queue_overflow(worker, keyframe_requested);
         }

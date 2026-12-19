@@ -267,4 +267,5 @@ pub fn video_performance_summary() -> String {
         }
         *log = None;
         crate::streaming::video::drain::flush();
+        crate::pipeline::recovery::flush();
     }
