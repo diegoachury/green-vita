@@ -1,5 +1,7 @@
 # Segunda fase de pruebas de xHome
 
+Para el paquete de prueba independiente con grabación, panel en vivo y comparación de convertidores, consulta [GreenVita Lab](GREENVITA-LAB.md).
+
 ## Datos de partida
 
 En GreenVita 0.5.47, tras descartar el arranque y la última fila, 182 intervalos de una partida por hotspot promediaron 51,1 cuadros/s. Hubo cola llena en 12 de los 14 intervalos por debajo de 30. Los tres controles en Inicio de Xbox por LAN a 3500, 5000 y 8000 kbps dieron respectivamente 56,8, 55,7 y 58,0 cuadros/s y p95 de edad local de imagen de 55, 60 y 83 ms. La edad local excluye el mando y el viaje por red. Cero alarmas en 126 filas LAN con el clasificador inicial. La muestra es exploratoria.
