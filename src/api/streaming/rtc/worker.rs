@@ -314,6 +314,15 @@ fn prioritize_rtc_thread() {
     }
 }
 
+/// This status reaches the screen: without the raw error in xHome Lab.
+pub(super) fn pump_error_status(startup: &Startup, attempt: u32, error: &anyhow::Error) -> String {
+    if startup.enabled() {
+        format!("WebRTC pump error; retrying ({attempt})")
+    } else {
+        format!("WebRTC pump error; retrying ({attempt}): {error:#}")
+    }
+}
+
 async fn run_session<B: super::session::RtcSessionBackend>(
     mut session: RtcSession<B>,
     commands_rx: Receiver<RtcWorkerCommand>,
@@ -438,7 +447,7 @@ async fn run_session<B: super::session::RtcSessionBackend>(
             Err(error) => {
                 consecutive_pump_errors = consecutive_pump_errors.saturating_add(1);
                 session.status =
-                    format!("WebRTC pump error; retrying ({consecutive_pump_errors}): {error:#}");
+                    pump_error_status(&session.startup, consecutive_pump_errors, &error);
                 eprintln!("{}", session.status);
                 send_lossy(
                     &events_tx,

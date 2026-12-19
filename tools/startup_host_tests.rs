@@ -31,7 +31,7 @@ fn line(kind: &str) -> String {
 
 // ---- worker and session --------------------------------------------------------
 fn session(peer: Peer, startup: &Startup) -> (session::RtcSession<NoProtocol>, impl Fn(&[u8], Instant) + use<>) {
-    let (transport, push) = transport::RtcTransport::for_test(Default::default());
+    let (transport, push) = transport::RtcTransport::for_test(Default::default(), startup.clone());
     let config = session::RtcSessionConfig {
         quality: Default::default(),
         recording: Default::default(),
@@ -115,6 +115,50 @@ fn startup_a_failed_peer_is_not_a_console_that_closed() {
         assert_eq!(key, "error-webrtc-session");
         assert!(details.contains(words) && details.contains(FILE) && !details.contains("onsol"));
     }
+}
+
+/// A valid answer may wait in the FIFO when the session ends.
+#[test]
+fn startup_counts_what_arrived_before_the_first_pump() {
+    folder();
+    let startup = Startup::new(true, true);
+    let (session, push) = session(Peer::default(), &startup);
+    push(&stun(0x0101), Instant::now());
+    startup.finish(crate::startup::End::PeerFailed);
+    let text = read(FILE);
+    assert!(text.contains("udp recibido: datagramas=1 bytes=20 errores=0"), "{text}");
+    assert!(text.contains("stun respuesta ok=1"));
+    drop(session);
+}
+
+#[test]
+fn startup_a_fatal_read_is_an_error_and_an_idle_socket_is_not() {
+    use std::io::{Error, ErrorKind::*};
+    folder();
+    let startup = Startup::new(true, true);
+    let from = "192.0.2.1:5".parse().unwrap();
+    let mut buffer = [0xFF; 64];
+    buffer[..20].copy_from_slice(&stun(1));
+    // Only the bytes read count, not the rest of the buffer.
+    assert_eq!(transport::observed(&startup, Ok((20, from)), &buffer).unwrap(), (20, from));
+    for kind in [WouldBlock, WouldBlock, ConnectionReset] {
+        let read = transport::observed(&startup, Err(Error::new(kind, SECRET)), &buffer);
+        assert_eq!(read.unwrap_err().kind(), kind, "the loop sees the same result");
+    }
+    startup.finish(crate::startup::End::PeerFailed);
+    let text = read(FILE);
+    assert!(text.contains("udp recibido: datagramas=1 bytes=20 errores=1"), "{text}");
+    assert!(text.contains("stun peticion=1, stun respuesta ok=0"));
+    assert!(!text.contains(SECRET));
+}
+
+#[test]
+fn startup_pump_errors_are_raw_only_outside_lab() {
+    let error = Error::msg(format!("{SECRET} {ADDRESS}"));
+    let lab = worker::pump_error_status(&Startup::new(true, true), 3, &error);
+    assert_eq!(lab, "WebRTC pump error; retrying (3)");
+    let other = worker::pump_error_status(&Startup::default(), 3, &error);
+    assert_eq!(other, format!("WebRTC pump error; retrying (3): {SECRET} {ADDRESS}"));
 }
 
 #[test]

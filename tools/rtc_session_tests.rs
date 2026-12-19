@@ -136,7 +136,7 @@ impl Rig {
             receiver_id: 1,
             ssrc: VIDEO_SSRC,
         })));
-        let (transport, push) = transport::RtcTransport::for_test(Default::default());
+        let (transport, push) = transport::RtcTransport::for_test(Default::default(), Default::default());
         let config = session::RtcSessionConfig {
             quality,
             recording: Default::default(),
@@ -657,7 +657,7 @@ impl session::RtcSessionBackend for Pad {
 fn play_pad(edges: bool, play: impl FnOnce(&worker::RtcWorker) + Send + 'static) -> Vec<input::GamepadFrame> {
     leave_the_repo();
     let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (transport, _push) = transport::RtcTransport::for_test(Default::default());
+    let (transport, _push) = transport::RtcTransport::for_test(Default::default(), Default::default());
     let config = session::RtcSessionConfig {
         quality: Profile { input_edges: edges, ..Default::default() },
         recording: Default::default(),

@@ -58,7 +58,7 @@ impl RtcWorkerProvider for XboxRtcWorkerProvider {
         // The console reportedly ignores a=framerate (content-driven rate),
         // so this is signaling honesty, not a performance change.
         let sdp = sdp::request_video_fps(&sdp, self.video_fps);
-        let answer = self.stream.send_sdp_offer(&sdp).await?;
+        let answer = self.stream.send_sdp_offer(&sdp, &self.startup).await?;
         // 2a: inbound extension ids from the ANSWER (0 = still not
         // negotiated — pre-2a offers carried none and unwrap_or(0) hid that).
         let twcc_id = sdp::extract_extmap_id(&answer, super::peer::TWCC_URI).unwrap_or(0);

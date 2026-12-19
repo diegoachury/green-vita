@@ -63,6 +63,22 @@ pub(super) fn discovery(found: &Result<Option<SocketAddr>>) -> Discovery {
     }
 }
 
+/// Notes one read of the socket as it comes, before the FIFO and the Lab
+/// limiter: what the session never gets to handle was still received.
+pub(super) fn observed(
+    startup: &Startup,
+    read: std::io::Result<(usize, SocketAddr)>,
+    buffer: &[u8],
+) -> std::io::Result<(usize, SocketAddr)> {
+    match &read {
+        Ok((n, _)) => startup.datagram(Direction::Received, &buffer[..*n], true, None),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+        // The receive thread stops here.
+        Err(_) => startup.datagram(Direction::Received, &[], false, None),
+    }
+    read
+}
+
 impl Drop for RtcTransport {
     fn drop(&mut self) {
         // A silent UDP peer will never trigger a failing tx.send. Quit even
@@ -234,6 +250,7 @@ impl RtcTransport {
                 }
             }
             Ok(None) => eprintln!("STUN request produced no usable response"),
+            Err(_) if startup.enabled() => eprintln!("STUN discovery failed"),
             Err(error) => eprintln!("STUN discovery failed: {error:#}"),
         }
 
@@ -245,6 +262,7 @@ impl RtcTransport {
         let rx = stats.clone();
         let stop_rx = Arc::new(AtomicBool::new(false));
         let stopped = stop_rx.clone();
+        let rx_startup = startup.clone();
         thread::Builder::new()
             .name("rtc-recv".into())
             .spawn(move || {
@@ -305,7 +323,8 @@ impl RtcTransport {
                             if tx.send(packet).is_err() { return; }
                         }
                     }
-                    match rx_socket.recv_from(&mut buf) {
+                    let read = rx_socket.recv_from(&mut buf);
+                    match observed(&rx_startup, read, &buf) {
                         Ok((n, peer_addr)) => {
                             let at = Instant::now();
                             if let Some(prev) = last_rx.replace(at) {
@@ -457,7 +476,6 @@ impl RtcTransport {
                 Ok(datagram) => {
                     self.seen = self.seen.max(datagram.at);
                     self.arrivals.offer(&datagram.data, datagram.at_us);
-                    self.startup.datagram(Direction::Received, &datagram.data, true, Some(datagram.at));
                     let handle_started = Instant::now();
                     if let Err(error) = peer.handle_read(TaggedBytesMut {
                         now: datagram.at,
@@ -516,7 +534,10 @@ impl RtcTransport {
 /// Tests put datagrams straight into the receive FIFO: no thread, no socket I/O.
 #[cfg(test)]
 impl RtcTransport {
-    pub(super) fn for_test(socket: UdpSocket) -> (Self, impl Fn(&[u8], Instant)) {
+    pub(super) fn for_test(
+        socket: UdpSocket,
+        startup: Startup,
+    ) -> (Self, impl Fn(&[u8], Instant) + use<>) {
         let (tx, datagrams) = mpsc::sync_channel::<CapturedDatagram>(2048);
         let address: SocketAddr = "127.0.0.1:9".parse().unwrap();
         let epoch = *crate::api::streaming::rtc::rtp::RX_CLOCK;
@@ -528,9 +549,10 @@ impl RtcTransport {
             arrivals: Default::default(),
             stats: Default::default(),
             seen: Instant::now(),
-            startup: Default::default(),
+            startup: startup.clone(),
         };
         let send = move |data: &[u8], at: Instant| {
+            let _ = observed(&startup, Ok((data.len(), address)), data);
             let at_us = at.saturating_duration_since(epoch).as_micros() as u64;
             tx.try_send(CapturedDatagram { data: BytesMut::from(data), peer_addr: address, at, at_us })
                 .unwrap();

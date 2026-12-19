@@ -104,7 +104,7 @@ La compilación Lab con diagnóstico o balanceador activo guarda los primeros 90
 
 En la compilación Lab (`XHOME_LAB=1`), cada intento de Mi consola que termina sin una imagen decodificada añade un resumen a `ux0:data/greenvita-lab/startup.txt`. No hay que activar nada. El archivo conserva los ocho últimos intentos, con el más reciente al final. Si hubo imagen no se escribe. xCloud y las compilaciones normales no lo generan.
 
-Solo contiene contadores, categorías fijas y milisegundos desde el inicio del intento. No guarda direcciones, puertos, identificadores, candidatos, SDP, textos de error, contenido de paquetes ni fechas. En Mi consola de Lab, `worker-error.log` y el detalle en pantalla de un error del worker muestran también solo categorías. Las líneas que versiones anteriores dejaron en `worker-error.log`, y los archivos `last-offer.sdp` y `last-answer.sdp`, sí contienen datos privados. No los compartas.
+Solo contiene contadores, categorías fijas y milisegundos desde el inicio del intento. No guarda direcciones, puertos, identificadores, candidatos, SDP, textos de error, contenido de paquetes ni fechas. En Mi consola de Lab, `worker-error.log` y el detalle en pantalla de un error del worker muestran también solo categorías. Tampoco se escriben ya `last-offer.sdp` ni `last-answer.sdp` en esa ruta. Los que existan de antes o de una sesión de xCloud se conservan y contienen datos privados, igual que las líneas antiguas de `worker-error.log`. No los compartas.
 
 | Línea | Lectura |
 |---|---|
@@ -115,18 +115,19 @@ Solo contiene contadores, categorías fijas y milisegundos desde el inicio del i
 | `ice ...` | Candidatos por tipo y marca de fin aparte. `en SDP` cuenta líneas y `por consulta` omite repetidos. `en el motor` indica los que aceptó o rechazó WebRTC. |
 | `post ice local` | Publicación de candidatos propios. `pendiente=si` significa que no había respuesta al terminar. |
 | `consulta ice remoto` | Consultas de los candidatos de la consola y su resultado. |
-| `udp enviado`, `udp recibido` | Datagramas de la sesión tras el intercambio SDP, sin la consulta STUN previa. `por forma` mira solo la cabecera. Una respuesta STUN contada no acredita su origen ni su autenticidad. |
+| `udp enviado`, `udp recibido` | Datagramas de la sesión, sin la consulta STUN previa. Los recibidos se cuentan al leer el socket, aunque la sesión termine antes de procesarlos. Los errores de recepción son fallos que detienen la lectura. `por forma` mira solo la cabecera. Una respuesta STUN contada no acredita su origen ni su autenticidad. |
 | `rtp audio`, `rtp video` | Primer paquete descifrado y entregado a su pista. |
 
 Combinaciones útiles, sin valor de causa por sí solas:
 
-- `udp recibido: datagramas=0` con peticiones STUN enviadas. No llegó nada al puerto de la sesión.
+- `udp recibido: datagramas=0` con peticiones STUN enviadas. No se observó UDP en el socket de la sesión. No indica quién terminó la conexión ni dónde se perdió el tráfico.
 - Peticiones recibidas sin respuestas. Llega tráfico con forma STUN, pero no contestaciones a las nuestras.
 - Respuestas STUN y DTLS, sin `conectado`. Hubo ida y vuelta, y el peer no completó la conexión.
 - `conectado` con `rtp video: primero=nunca`. El tramo que falta es el del video.
-- `post ice local` sin `ok`, o `por consulta` a cero. El intercambio de candidatos no se completó.
+- `post ice local` sin `ok`. No consta que el servicio aceptara los candidatos propios enviados aparte. Pueden constar ya en `local en SDP`.
+- `consulta ice remoto` vacía o `por consulta` a cero. No prueba un fallo de intercambio si hubo candidatos en `remoto en SDP`.
 
-Límites. El resumen se pierde si la aplicación se cierra de golpe, se apaga la Vita o falla la tarjeta. Los fallos anteriores a la pantalla de transmisión no se registran. Una respuesta tardía de la consulta previa puede aparecer como una respuesta STUN recibida. El motor WebRTC no expone aquí qué par de candidatos probó.
+Límites. El resumen se pierde si la aplicación se cierra de golpe, se apaga la Vita o falla la tarjeta. Los fallos anteriores a la pantalla de transmisión no se registran. El resumen incluye lo leído hasta que se escribe. Una respuesta tardía de la consulta previa puede aparecer como una respuesta STUN recibida. El motor WebRTC no expone aquí qué par de candidatos probó.
 
 Ensayo. Repite dos intentos en el mismo hotspot con la misma Xbox y un control en la red de casa. Espera al mensaje de error de cada uno antes de reintentar y copia `startup.txt` con VitaShell. El control con imagen no añade ningún bloque.
 

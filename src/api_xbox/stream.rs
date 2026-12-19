@@ -125,7 +125,7 @@ impl Stream {
         Ok(state)
     }
 
-    pub async fn send_sdp_offer(&self, sdp: &str) -> Result<String> {
+    pub(crate) async fn send_sdp_offer(&self, sdp: &str, startup: &Startup) -> Result<String> {
         let body = json!({
             "messageType": "offer",
             "sdp": sdp,
@@ -162,16 +162,8 @@ impl Stream {
         check_exchange_error(&response)?;
         let answer = extract_answer_sdp(&response);
 
-        // Persist both SDPs for protocol diffing against working clients (pull via FTP).
         if let Ok(answer_sdp) = &answer {
-            let _ = crate::fs_utils::write_file_truncating(
-                "ux0:data/greenvita-lab/last-offer.sdp",
-                sdp,
-            );
-            let _ = crate::fs_utils::write_file_truncating(
-                "ux0:data/greenvita-lab/last-answer.sdp",
-                answer_sdp,
-            );
+            keep_sdps(startup, sdp, answer_sdp);
         }
 
         answer
@@ -270,6 +262,16 @@ impl Stream {
             )
             .await
     }
+}
+
+/// Persists both SDPs for protocol diffing against working clients (pull via FTP).
+/// They carry addresses and credentials: xHome Lab leaves the files as they are.
+fn keep_sdps(startup: &Startup, offer: &str, answer: &str) {
+    if startup.enabled() {
+        return;
+    }
+    let _ = crate::fs_utils::write_file_truncating("ux0:data/greenvita-lab/last-offer.sdp", offer);
+    let _ = crate::fs_utils::write_file_truncating("ux0:data/greenvita-lab/last-answer.sdp", answer);
 }
 
 /// The streaming service always answers with an `errorDetails` envelope. xHome fills it with
