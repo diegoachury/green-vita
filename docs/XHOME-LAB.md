@@ -61,3 +61,29 @@ La captura de referencia contiene 45 436 paquetes de video. Al reconstruir las c
 ### Criterios antes del ensayo
 
 Para considerar una reducción controlada, la mediana previa debe superar el 110 % del límite. Entre los segundos 61 y 71 se buscan cinco intervalos consecutivos por debajo de ese umbral. Al liberar, se buscan cinco intervalos consecutivos con al menos 80 % de la mediana previa en los 30 s posteriores. Si la carga de partida es insuficiente, el resultado es inconcluso. Comparar con el mismo recorrido sin informes antes de atribuir una respuesta a TWCC. Registrar descartes, desconexiones, atascos, carga del receptor y errores. La latencia USB del Mac incluye la captura y no sustituye una medición óptica.
+
+## Primeras mediciones con el VPK de prueba
+
+Dos sesiones de aproximadamente tres minutos en Inicio de Series X, una por perfil. La bajada se limitó dentro de la Vita. Los movimientos fueron alternancias de dirección. Las ventanas omiten la transición y están referidas al primer paquete de video.
+
+| Perfil con TWCC | Entrada en s 15–60 | Entrada en s 71–120 | Entrada en s 151–180 | Cuadros/s en s 71–120 | Congelaciones por desbordamiento en s 71–120 |
+|---|---:|---:|---:|---:|---:|
+| 3500 kbps | 5419 | 2223 | 5265 | 55,2 | 10 |
+| 2500 kbps | 5193 | 1412 | 4817 | 52,1 | 20 |
+
+Los caudales medios de entrada se expresan en kbps e incluyen cabeceras y audio. Se correlacionaron las 147 517 marcas de tiempo sin ausencias. Se enviaron 6073 informes sin errores de envío registrados. La primera ventana de cinco intervalos bajo el 110 % del límite comenzó a los 2,6 s y 1,6 s respectivamente. La recuperación al 80 % comenzó a los 17,6 s y 30,6 s. El segundo perfil no cumplió el objetivo de 30 s. La regla de tres coincidencias en cinco filas nunca se activó en estas dos sesiones. Esperar esa señal para habilitar los informes perdería la transición inicial.
+
+### Ráfagas en el decodificador
+
+En s 71–120 a 2500 kbps el simulador registró cero descartes y la cola local rechazó 105 cuadros. Los segundos con cuadros de referencia IDR concentraron 104 de esos rechazos. El sentido de la relación es incierto porque un rechazo puede solicitar un IDR.
+
+Para probar alternativas sin subir otro paquete a la Vita, ejecutar el ejemplo desde la raíz del proyecto.
+
+```sh
+rustc --edition=2024 --test docs/examples/replay_queue.rs -o /tmp/queue-tests
+/tmp/queue-tests
+rustc --edition=2024 -O docs/examples/replay_queue.rs -o /tmp/replay-queue
+/tmp/replay-queue
+```
+
+El modelo usa el planificador real y simula los IDR. Se comparan 20 semillas. Con tiempos de Chrome, ráfagas añadidas y 15 ms por decodificación, ampliar el máximo de 6 a 8 durante 100 ms redujo la mediana de rechazos de 422 a 369. Las congelaciones modeladas se mantuvieron en 63 y el p95 de espera tras IDR subió de 74,5 a 93,2 ms. El aumento excede el margen de 15 ms. La cola permanente de 12 elevó esa espera a 125,0 ms. Se conserva la política de 6 de origen. El efecto en hardware de estas variantes queda sin medir.
