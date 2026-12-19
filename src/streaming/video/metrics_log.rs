@@ -138,7 +138,7 @@ impl MetricsCsvLog {
 }
 
 /// Number of CSV columns.
-pub(crate) const COLUMNS: usize = 173;
+pub(crate) const COLUMNS: usize = 181;
 
 /// The CSV columns of one row, name next to value: the header, the row
 /// writer and the tests all come from this one list, so names and values
@@ -313,6 +313,14 @@ fn columns(t_s: u64, s: &MetricsSnapshot, x: &RowExtras) -> [(&'static str, i64)
         ("rec_write_slow", x.rec.write_slow as i64),
         ("rec_skipped", x.rec.skipped as i64),
         ("rec_gap_max_ms", x.rec.gap_max_ms as i64),
+        ("rec_replayed", x.rec.replayed as i64),
+        ("rec_cut_tail", x.rec.cuts[0] as i64),
+        ("rec_cut_start", x.rec.cuts[1] as i64),
+        ("rec_cut_holes", x.rec.cuts[2] as i64),
+        ("rec_cut_discarded", x.rec.cuts[3] as i64),
+        ("rec_seq_gap", x.rec.cuts[4] as i64),
+        ("rec_idr_back", x.rec.idr_back as i64),
+        ("rec_idr_wait_max_ms", x.rec.idr_wait_max_ms as i64),
         ("cap_advice_kbps", i64::from(x.cap_advice_kbps)),
         ("requested_cap_kbps", x.requested_cap as i64),
         ("auto_next_cap_kbps", x.auto_next_cap as i64),

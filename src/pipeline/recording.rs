@@ -15,7 +15,7 @@ use std::{
 
 #[path = "recording_stats.rs"]
 mod stats;
-pub(crate) use stats::Window;
+pub(crate) use stats::{Cut, Window};
 
 const DIRECTORY: &str = "ux0:data/greenvita-lab/recordings";
 // 60 video + 50 audio packets/s. The old 96 slots stopped recording
@@ -23,6 +23,8 @@ const DIRECTORY: &str = "ux0:data/greenvita-lab/recordings";
 // 384 slots cover ~3 s at 5 Mbps while keeping the byte budget unchanged.
 const QUEUE_PACKETS: usize = 384;
 const QUEUE_BYTES: usize = 2 * 1024 * 1024;
+/// Sequence numbers of packets without payload kept to explain a gap.
+const PADDING: usize = 128;
 const MAX_PART: u64 = 1024 * 1024 * 1024;
 const ARMED: u8 = 1;
 const WRITING: u8 = 2;
@@ -113,13 +115,16 @@ impl Feed {
         self.0.stats.drain()
     }
 
-    fn offer(&self, track: Track, ts: u32, data: &[u8]) {
+    /// True when the queue took it.
+    fn offer(&self, track: Track, ts: u32, data: &[u8]) -> bool {
         let Ok(mut port) = self.0.tx.try_lock() else {
-            return;
+            return false;
         };
-        let Some(tx) = port.as_ref() else { return };
+        let Some(tx) = port.as_ref() else {
+            return false;
+        };
         if !matches!(self.0.state.load(Acquire), ARMED | WRITING) {
-            return;
+            return false;
         }
         let size = data.len();
         if size <= QUEUE_BYTES && self.0.queued.load(Relaxed) <= QUEUE_BYTES - size {
@@ -146,7 +151,7 @@ impl Feed {
                         static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
                         self.0.stats.video(at.saturating_duration_since(*EPOCH));
                     }
-                    return;
+                    return true;
                 }
                 Err(TrySendError::Full(_)) => self.0.stats.full_packets(),
                 Err(TrySendError::Disconnected(_)) => {
@@ -155,7 +160,7 @@ impl Feed {
                     let _ = self.0.failure.compare_exchange(0, IO, AcqRel, Acquire);
                     self.0.state.store(FAILED, Release);
                     port.take();
-                    return;
+                    return false;
                 }
             }
         } else {
@@ -165,6 +170,7 @@ impl Feed {
         self.0.failure.store(QUEUE_FULL, Release);
         self.0.state.store(FAILED, Release);
         port.take();
+        false
     }
 
     pub(crate) fn audio(&self, ts: u32, data: &[u8]) {
@@ -174,22 +180,102 @@ impl Feed {
     }
 }
 
+/// Which RTP packets an access unit came in.
+#[derive(Clone, Copy)]
+struct Unit {
+    ts: u32,
+    first: u16,
+    last: u16,
+}
+impl Unit {
+    /// Every packet of `other` belongs to this complete unit. A packet is
+    /// identified by its sequence number, so this is not a guess by time.
+    fn holds(&self, other: &Unit) -> bool {
+        let at = |seq: u16| seq.wrapping_sub(self.first);
+        self.ts == other.ts && at(other.first) <= at(other.last) && at(other.last) <= at(self.last)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct VideoTap {
     pub(crate) feed: Feed,
     headers: Headers,
-    broken: bool,
+    /// The last frame the queue took.
+    taken: Option<Unit>,
+    /// Packets without payload received after the last frame seen.
+    padding: Vec<u16>,
+    /// Timestamp of the newest loss no IDR has repaired yet.
+    broken: Option<u32>,
+    /// When it cut a running recording (metrics only).
+    cut_at: Option<Instant>,
     requested_at: Option<Instant>,
 }
 
 impl VideoTap {
-    pub(crate) fn damaged(&mut self) {
-        self.broken = true;
+    /// Frames can reach the queue.
+    pub(crate) fn listening(&self) -> bool {
+        matches!(self.feed.0.state.load(Acquire), ARMED | WRITING)
+    }
+    /// A packet of the video stream itself (not RTX) that carries nothing. It uses
+    /// up a sequence number and no frame will have it.
+    pub(crate) fn padding(&mut self, sequence: u16) {
+        if self.listening() {
+            if self.padding.len() == PADDING {
+                self.padding.remove(0);
+            }
+            self.padding.push(sequence);
+        }
+    }
+    /// Everything between the last recorded frame and `first` is accounted for.
+    fn follows(&self, first: u16) -> bool {
+        let Some(taken) = self.taken else {
+            return false;
+        };
+        let missing = first.wrapping_sub(taken.last).wrapping_sub(1);
+        usize::from(missing) <= PADDING
+            && (1..=missing).all(|n| self.padding.contains(&taken.last.wrapping_add(n)))
+    }
+    fn lost(&mut self, ts: u32, cause: Cut) {
+        match self.broken {
+            None => {
+                self.broken = Some(ts);
+                if self.feed.0.state.load(Acquire) == WRITING {
+                    self.feed.0.stats.cut(cause);
+                    self.cut_at = Some(Instant::now());
+                }
+            }
+            Some(lost) if newer(ts, lost) => self.broken = Some(ts),
+            Some(_) => {}
+        }
+    }
+    /// Still waiting for its first IDR.
+    pub(crate) fn armed(&self) -> bool {
+        self.feed.0.state.load(Acquire) == ARMED
+    }
+    /// An access unit will not arrive complete. What follows may predict from
+    /// it, so nothing is recorded until an IDR. `span` is its first and last
+    /// sequence number received.
+    ///
+    /// The one exception is not a loss: the assembler can open a second unit
+    /// from a late copy (RTX) of packets of a unit it already delivered whole,
+    /// and report that one as damaged. If the frame is in the recording and
+    /// every packet of the second unit is one of its packets, nothing is missing.
+    pub(crate) fn damaged(&mut self, ts: u32, span: Option<(u16, u16)>, cause: Cut) {
+        if let (Some(taken), Some((first, last))) = (self.taken, span)
+            && taken.holds(&Unit { ts, first, last })
+        {
+            if self.feed.0.state.load(Acquire) == WRITING {
+                self.feed.0.stats.replayed();
+            }
+            return;
+        }
+        self.lost(ts, cause);
     }
     // While arming, retry via the normal PLI gate at most once every two seconds.
     pub(crate) fn video(
         &mut self,
         ts: u32,
+        (first, last): (u16, u16),
         key: bool,
         size: Option<(u32, u32)>,
         data: &[u8],
@@ -199,8 +285,22 @@ impl VideoTap {
         }
         let state = self.feed.0.state.load(Acquire);
         if !matches!(state, ARMED | WRITING) {
+            self.padding.clear();
             return false;
         }
+        let unit = Unit { ts, first, last };
+        if state == WRITING && self.taken.is_some_and(|taken| taken.holds(&unit)) {
+            // The same frame, rebuilt whole from copies. Writing it twice would
+            // predict it from itself.
+            self.feed.0.stats.replayed();
+            return false;
+        }
+        if state == WRITING && !key && self.broken.is_none() && !self.follows(first) {
+            // Its reference may be what is missing.
+            self.lost(ts, Cut::Gap);
+        }
+        // Sequence numbers come around: keep none that this frame leaves behind.
+        self.padding.retain(|&n| n != last && n.wrapping_sub(last) < 1 << 15);
         let request = state == ARMED
             && (self.feed.0.request_idr.swap(false, AcqRel)
                 || self
@@ -210,16 +310,38 @@ impl VideoTap {
             self.requested_at = Some(Instant::now());
         }
         if key && self.headers.ready() {
-            self.broken = false;
-            self.feed
-                .offer(Track::Video(Some(self.headers.clone())), ts, data);
+            if !self
+                .feed
+                .offer(Track::Video(Some(self.headers.clone())), ts, data)
+            {
+                // Nothing may predict from an IDR the file does not have.
+                if self.broken.is_none_or(|lost| newer(ts, lost)) {
+                    self.broken = Some(ts);
+                }
+                return false;
+            }
+            self.taken = Some(unit);
+            // An IDR repairs what was lost before it, not a newer loss.
+            if self.broken.is_some_and(|lost| !newer(lost, ts)) {
+                self.broken = None;
+            }
+            if self.broken.is_none()
+                && let Some(at) = self.cut_at.take()
+                && state == WRITING
+            {
+                self.feed.0.stats.idr_back(at.elapsed());
+            }
             self.feed
                 .0
                 .state
                 .compare_exchange(ARMED, WRITING, AcqRel, Acquire)
                 .ok();
-        } else if state == WRITING && !self.broken && !key {
-            self.feed.offer(Track::Video(None), ts, data);
+        } else if state == WRITING && self.broken.is_none() && !key {
+            if self.feed.offer(Track::Video(None), ts, data) {
+                self.taken = Some(unit);
+            } else {
+                self.broken = Some(ts);
+            }
         } else {
             if state == WRITING {
                 self.feed.0.stats.skipped();
@@ -228,6 +350,11 @@ impl VideoTap {
         }
         false
     }
+}
+
+/// RTP timestamps wrap.
+fn newer(ts: u32, than: u32) -> bool {
+    ts != than && ts.wrapping_sub(than) < 1 << 31
 }
 
 #[derive(Default)]
@@ -611,6 +738,31 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
     Ok(())
 }
 
+/// Takes the place of the writer thread and reads what the queue got.
+#[cfg(test)]
+pub(crate) struct Listener(Receiver<Packet>);
+#[cfg(test)]
+impl Listener {
+    /// (timestamp, IDR, bytes) of the frames queued since the last call.
+    pub(crate) fn frames(&self) -> Vec<(u32, bool, Vec<u8>)> {
+        let video = |p: Packet| match p.track {
+            Track::Video(headers) => Some((p.ts, headers.is_some(), p.bytes)),
+            Track::Audio => None,
+        };
+        self.0.try_iter().filter_map(video).collect()
+    }
+}
+#[cfg(test)]
+impl Feed {
+    /// Arms the recorder without a file. `packets`: size of its queue.
+    pub(crate) fn listen(&self, packets: usize) -> Listener {
+        let (tx, rx) = mpsc::sync_channel(packets);
+        *self.0.tx.lock().unwrap() = Some(tx);
+        self.0.state.store(ARMED, Release);
+        Listener(rx)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,7 +775,7 @@ mod tests {
             feed: rec.feed.clone(),
             ..Default::default()
         };
-        tap.video(0, false, Some((1280, 720)), CONFIG);
+        tap.video(0, (0, 0), false, Some((1280, 720)), CONFIG);
         (rec, tap)
     }
     #[test]
@@ -667,16 +819,16 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(8);
         *rec.feed.0.tx.lock().unwrap() = Some(tx);
         rec.feed.0.state.store(ARMED, Release);
-        tap.video(1, true, None, IDR);
+        tap.video(1, (0, 0), true, None, IDR);
         assert!(rx.try_recv().unwrap().resume);
         rec.pause();
         assert_eq!(rec.badge(), "PAUSE");
-        tap.video(2, true, None, IDR);
+        tap.video(2, (0, 0), true, None, IDR);
         rec.feed.audio(3, &[1]);
         assert!(rx.try_recv().is_err());
         rec.pause();
-        assert!(tap.video(4, false, None, P));
-        tap.video(5, true, None, IDR);
+        assert!(tap.video(4, (0, 0), false, None, P));
+        tap.video(5, (0, 0), true, None, IDR);
         let key = rx.try_recv().unwrap();
         assert!(key.resume);
         assert_eq!(key.ts, 5);
@@ -688,19 +840,240 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel(8);
         *rec.feed.0.tx.lock().unwrap() = Some(tx);
         rec.feed.0.state.store(ARMED, Release);
-        assert!(tap.video(0, false, None, P));
-        assert!(!tap.video(1, false, None, P));
+        assert!(tap.video(0, (0, 0), false, None, P));
+        assert!(!tap.video(1, (0, 0), false, None, P));
         rec.feed.audio(3, &[1, 2]);
         assert!(rx.try_recv().is_err());
-        tap.video(2, true, None, IDR);
+        tap.video(2, (0, 0), true, None, IDR);
         assert_eq!(rx.try_recv().unwrap().ts, 2);
-        tap.damaged();
-        tap.video(3, false, None, P);
-        tap.video(4, true, None, IDR);
-        tap.video(5, false, None, P);
+        tap.damaged(3, Some((0, 0)), Cut::Tail);
+        tap.video(3, (0, 0), false, None, P);
+        tap.video(4, (0, 0), true, None, IDR);
+        tap.video(5, (1, 1), false, None, P);
         assert_eq!(rx.try_recv().unwrap().ts, 4);
         assert_eq!(rx.try_recv().unwrap().ts, 5);
         assert_eq!(rec.badge(), "REC");
+    }
+    /// A recorder in REC whose last frame is `ts`, packets 65534..=1.
+    fn writing(packets: usize, ts: u32) -> (Recording, VideoTap, Listener) {
+        let (rec, mut tap) = pair();
+        let port = rec.feed.listen(packets);
+        tap.video(ts.wrapping_sub(1500), (65_530, 65_533), true, None, IDR);
+        tap.video(ts, (65_534, 1), false, None, P);
+        assert_eq!(port.frames().len(), 2);
+        (rec, tap, port)
+    }
+    #[test]
+    fn only_packets_of_the_recorded_frame_are_copies() {
+        let ts = 7_000;
+        for (at, span, copy) in [
+            (ts, Some((65_534, 1)), true),
+            (ts, Some((65_534, 65_534)), true),
+            (ts, Some((65_535, 0)), true),
+            (ts, Some((1, 1)), true),
+            (ts, Some((65_533, 65_534)), false), // one before the start
+            (ts, Some((1, 2)), false),           // one past the end
+            (ts, Some((2, 2)), false),
+            (ts, Some((1, 65_534)), false), // all the way around
+            (ts, None, false),              // discarded: nothing to prove it with
+            (ts + 1, Some((65_534, 1)), false),
+            (ts - 1500, Some((65_530, 65_533)), false), // the frame before the last
+        ] {
+            let (rec, mut tap, port) = writing(8, ts);
+            tap.damaged(at, span, Cut::Tail);
+            tap.video(ts + 1500, (2, 3), false, None, P);
+            assert_eq!(port.frames().len(), usize::from(copy), "{at} {span:?}");
+            let row = rec.feed.take_stats();
+            assert_eq!((row.replayed, row.skipped), (u64::from(copy), u64::from(!copy)));
+            assert_eq!(row.cuts, [u64::from(!copy), 0, 0, 0, 0]);
+        }
+    }
+    #[test]
+    fn a_copy_never_closes_or_hides_a_cut() {
+        let (rec, mut tap, port) = writing(8, 3_000);
+        tap.damaged(4_500, Some((2, 2)), Cut::Holes);
+        tap.damaged(3_000, Some((0, 0)), Cut::Tail);
+        tap.damaged(6_000, Some((4, 4)), Cut::Start);
+        tap.video(7_500, (6, 7), false, None, P);
+        assert!(port.frames().is_empty());
+        let row = rec.feed.take_stats();
+        assert_eq!((row.cuts, row.replayed), ([0, 0, 1, 0, 0], 1), "the first loss is the cause");
+        // An IDR older than the last loss is a picture, not a repair.
+        tap.video(5_000, (3, 3), true, None, IDR);
+        tap.video(7_500, (6, 7), false, None, P);
+        assert_eq!(port.frames().len(), 1);
+        assert_eq!(rec.feed.take_stats().idr_back, 0);
+        tap.video(9_000, (8, 8), true, None, IDR);
+        tap.video(10_500, (9, 9), false, None, P);
+        assert_eq!(port.frames().len(), 2);
+        assert_eq!(rec.feed.take_stats().idr_back, 1);
+    }
+    #[test]
+    fn losses_compare_across_the_timestamp_wrap() {
+        let (_rec, mut tap, port) = writing(8, u32::MAX - 100);
+        tap.damaged(1_399, Some((2, 2)), Cut::Tail);
+        tap.video(u32::MAX - 50, (2, 2), true, None, IDR); // older than the loss
+        tap.video(2_899, (3, 3), false, None, P);
+        assert_eq!(port.frames().len(), 1);
+        tap.video(4_399, (4, 4), true, None, IDR);
+        tap.video(5_899, (5, 5), false, None, P);
+        assert_eq!(port.frames().len(), 2);
+    }
+    #[test]
+    fn a_frame_lost_whole_cuts_until_an_idr() {
+        let (rec, mut tap, port) = writing(8, 3_000);
+        tap.video(4_500, (2, 4), false, None, P);
+        assert_eq!(port.frames().len(), 1, "0..=1 then 2");
+        tap.video(7_500, (6, 7), false, None, P); // 5 never came
+        tap.video(9_000, (8, 8), false, None, P);
+        assert!(port.frames().is_empty());
+        let row = rec.feed.take_stats();
+        assert_eq!((row.cuts, row.skipped), ([0, 0, 0, 0, 1], 2), "its first frame included");
+        // An IDR needs nothing before it, nor does the gap in front of it matter.
+        tap.video(12_000, (12, 12), true, None, IDR);
+        tap.video(13_500, (13, 13), false, None, P);
+        assert_eq!(port.frames().len(), 2);
+        let row = rec.feed.take_stats();
+        assert_eq!((row.cuts, row.idr_back, row.skipped), ([0; 5], 1, 0));
+    }
+    #[test]
+    fn only_padding_that_arrived_explains_a_gap() {
+        for (seen, first, whole) in [
+            (vec![2, 3], 4, true),
+            (vec![3, 2, 2], 4, true),
+            (vec![2], 4, false),
+            (vec![3, 4], 4, false),
+            (vec![65_533, 1], 3, false), // numbers of the frame before
+            ((2..130).collect(), 130, true),
+            ((2..131).collect(), 131, false), // past the limit
+        ] {
+            let (rec, mut tap, port) = writing(8, 3_000);
+            for n in &seen {
+                tap.padding(*n);
+            }
+            tap.video(4_500, (first, first), false, None, P);
+            assert_eq!(port.frames().len(), usize::from(whole), "{seen:?} {first}");
+            assert_eq!(rec.feed.take_stats().cuts[4], u64::from(!whole));
+        }
+        // Across the wrap, and between an IDR and its first frame.
+        let (_rec, mut tap, port) = writing(8, 3_000);
+        tap.video(4_500, (65_534, 65_534), true, None, IDR);
+        for n in [65_535, 0] {
+            tap.padding(n);
+        }
+        tap.video(6_000, (1, 1), false, None, P);
+        assert_eq!(port.frames().len(), 2);
+    }
+    #[test]
+    fn old_padding_explains_nothing_one_turn_later() {
+        let (_rec, mut tap, port) = writing(8, 3_000);
+        tap.padding(2);
+        tap.video(4_500, (3, 3), false, None, P);
+        assert!(tap.padding.is_empty());
+        // The same numbers again, and this time 2 is missing.
+        for (ts, n) in [(6_000, 20_003), (7_500, 40_003), (9_000, 60_003), (10_500, 1)] {
+            tap.video(ts, (n, n), true, None, IDR);
+        }
+        assert_eq!(port.frames().len(), 5);
+        tap.video(12_000, (3, 3), false, None, P);
+        assert!(port.frames().is_empty());
+        // Neither does what arrived during a pause or while idle.
+        let (rec, mut tap, port) = writing(8, 3_000);
+        rec.pause();
+        tap.padding(2);
+        rec.pause();
+        tap.video(4_500, (1, 1), true, None, IDR);
+        tap.video(6_000, (3, 3), false, None, P);
+        assert_eq!(port.frames().len(), 1);
+    }
+    #[test]
+    fn an_idr_the_queue_did_not_take_repairs_nothing() {
+        // A loss is open and the port is busy for a moment.
+        let (rec, mut tap, port) = writing(8, 3_000);
+        tap.damaged(4_500, Some((2, 2)), Cut::Tail);
+        let busy = rec.feed.0.tx.lock().unwrap();
+        tap.video(6_000, (3, 3), true, None, IDR);
+        drop(busy);
+        tap.video(7_500, (4, 4), false, None, P);
+        assert!(port.frames().is_empty());
+        assert_eq!(rec.feed.take_stats().idr_back, 0);
+        // No loss: the missing IDR is one.
+        let (rec, mut tap, port) = writing(8, 3_000);
+        let busy = rec.feed.0.tx.lock().unwrap();
+        tap.video(4_500, (2, 2), true, None, IDR);
+        drop(busy);
+        tap.video(6_000, (3, 3), false, None, P);
+        assert!(port.frames().is_empty());
+        tap.video(7_500, (4, 4), true, None, IDR);
+        tap.video(9_000, (5, 5), false, None, P);
+        assert_eq!(port.frames().len(), 2);
+        // Arming: it goes on waiting.
+        let (rec, mut tap) = pair();
+        let port = rec.feed.listen(8);
+        let busy = rec.feed.0.tx.lock().unwrap();
+        tap.video(1, (1, 1), true, None, IDR);
+        drop(busy);
+        assert!(tap.armed());
+        tap.video(1_501, (2, 2), false, None, P);
+        assert!(port.frames().is_empty());
+        // A full queue stops the recording, as before.
+        let (rec, mut tap, port) = writing(2, 3_000);
+        for (ts, n) in [(4_500, 2), (6_000, 3), (7_500, 4)] {
+            tap.video(ts, (n, n), true, None, IDR);
+        }
+        assert_eq!(rec.badge(), "REC ! FIFO");
+        tap.video(9_000, (5, 5), false, None, P);
+        assert_eq!(port.frames().len(), 2);
+    }
+    #[test]
+    fn a_pause_ends_a_cut_without_counting_it() {
+        let (rec, mut tap, port) = writing(8, 3_000);
+        tap.damaged(4_500, Some((2, 2)), Cut::Tail);
+        rec.pause();
+        tap.damaged(6_000, Some((4, 4)), Cut::Tail);
+        rec.pause();
+        assert!(tap.armed());
+        tap.video(7_500, (6, 6), false, None, P);
+        assert!(port.frames().is_empty(), "still needs an IDR");
+        tap.video(9_000, (8, 8), true, None, IDR);
+        tap.video(10_500, (9, 9), false, None, P);
+        assert_eq!(port.frames().len(), 2);
+        let row = rec.feed.take_stats();
+        assert_eq!((row.cuts, row.idr_back, row.skipped), ([1, 0, 0, 0, 0], 0, 0));
+        // The frame before a pause cannot vouch for anything after it.
+        rec.pause();
+        rec.pause();
+        tap.video(10_500, (9, 9), false, None, P);
+        tap.damaged(12_000, Some((10, 10)), Cut::Tail);
+        tap.video(13_500, (12, 12), false, None, P);
+        assert!(port.frames().is_empty());
+    }
+    #[test]
+    fn copies_take_no_room_and_losses_do_not_stop_the_audio() {
+        let (rec, mut tap) = pair();
+        let (tx, rx) = mpsc::sync_channel(4);
+        *rec.feed.0.tx.lock().unwrap() = Some(tx);
+        rec.feed.0.state.store(ARMED, Release);
+        tap.video(0, (1, 2), true, None, IDR);
+        tap.video(1_500, (3, 4), false, None, P);
+        let held = rec.feed.0.queued.load(Relaxed);
+        for _ in 0..QUEUE_PACKETS * 2 {
+            tap.damaged(1_500, Some((3, 3)), Cut::Tail);
+            tap.video(1_500, (3, 4), false, None, P);
+        }
+        assert_eq!((rec.badge(), rec.feed.0.queued.load(Relaxed)), ("REC", held));
+        tap.damaged(3_000, Some((5, 5)), Cut::Tail);
+        rec.feed.audio(960, &[1, 2]);
+        tap.video(4_500, (7, 8), false, None, P);
+        rec.feed.audio(1_920, &[3, 4]);
+        let row = rec.feed.take_stats();
+        assert_eq!((row.peak_packets, row.refused_packets), (4, 0));
+        assert_eq!(row.replayed, QUEUE_PACKETS as u64 * 4);
+        // The queue is full now: the limit is where it was.
+        rec.feed.audio(2_880, &[5, 6]);
+        assert_eq!(rec.badge(), "REC ! FIFO");
+        let tracks: Vec<bool> = rx.try_iter().map(|p| matches!(p.track, Track::Audio)).collect();
+        assert_eq!(tracks, [false, false, true, true]);
     }
     #[test]
     fn stalled_storage_accepts_three_seconds_at_five_mbps_in_order() {
@@ -728,11 +1101,11 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let (mut rec, mut tap) = pair();
         rec.start(dir.clone());
-        tap.video(0, true, Some((1280, 720)), IDR);
+        tap.video(0, (0, 0), true, Some((1280, 720)), IDR);
         for i in 0..=110 {
             rec.feed.audio(960 * i, &[1, 2]);
         }
-        tap.video(198_000, true, Some((1280, 720)), IDR);
+        tap.video(198_000, (0, 0), true, Some((1280, 720)), IDR);
         rec.close();
         let path = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
         let data = fs::read(path).unwrap();
@@ -808,15 +1181,15 @@ mod tests {
         let file = dir.join("file");
         File::create(&file).unwrap();
         rec.start(file.clone());
-        tap.video(0, true, None, IDR);
+        tap.video(0, (0, 0), true, None, IDR);
         rec.close();
         assert_eq!(rec.label(), "paused-record-error");
         fs::remove_file(file).unwrap();
         for n in 1..=2 {
             rec.start(dir.clone());
-            tap.video(0, true, Some((1280, 720)), IDR);
+            tap.video(0, (0, 0), true, Some((1280, 720)), IDR);
             rec.feed.audio(1, &[1, 2, 3]);
-            tap.video(1500, true, Some((960, 544)), IDR);
+            tap.video(1500, (0, 0), true, Some((960, 544)), IDR);
             rec.close();
             assert_eq!(rec.label(), "paused-record-saved");
             assert_eq!(fs::read_dir(&dir).unwrap().count(), n * 2);
@@ -827,7 +1200,7 @@ mod tests {
     fn no_partial_file_without_idr() {
         let (mut rec, mut tap) = pair();
         rec.start(std::env::temp_dir());
-        tap.video(0, false, None, P);
+        tap.video(0, (0, 0), false, None, P);
         rec.close();
         assert_eq!(rec.label(), "paused-record-error");
     }
@@ -843,6 +1216,7 @@ mod tests {
         };
         rec.start(dir);
         let mut input = &bytes[..];
+        let mut seq = 0u16;
         while !input.is_empty() {
             let ts = u32::from_le_bytes(input[1..5].try_into().unwrap());
             let n = u32::from_le_bytes(input[5..9].try_into().unwrap()) as usize;
@@ -850,7 +1224,8 @@ mod tests {
             match input[0] {
                 0 => rec.feed.audio(ts, data),
                 v => {
-                    tap.video(ts, v == 2, Some((1280, 720)), data);
+                    tap.video(ts, (seq, seq), v == 2, Some((1280, 720)), data);
+                    seq = seq.wrapping_add(1);
                 }
             }
             input = &input[9 + n..];

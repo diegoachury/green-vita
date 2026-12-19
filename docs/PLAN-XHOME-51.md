@@ -78,3 +78,22 @@ En el control, 374 de 379 rechazos coincidieron en el mismo segundo con al menos
 **PASS de guardado y reanudación en una muestra.** Con la política anterior, la barra visible y grabación local, se hicieron 32 movimientos y una pausa de unos 16 segundos. El archivo se guardó y se decodificó completo. Contenía 3224 imágenes H.264 a 1280 × 720, 3182 paquetes Opus y 64 líneas ASS espaciadas exactamente un segundo. El video duró 63,78 segundos. No se repitió el error FIFO.
 
 **Continuidad pendiente.** El mayor hueco entre imágenes fue de 2135 ms y terminó con un cuadro clave. El mayor intervalo entre paquetes de audio fue de 139 ms. Las marcas de tiempo crecieron en las tres pistas. El resultado no descarta pausas largas de almacenamiento ni identifica la causa del hueco de imagen. Para separarlas hay que registrar descartes antes del grabador, duración de escrituras y ocupación del canal. Las grabaciones y las trazas originales se conservaron en privado.
+
+## Recuperación segura en auto.10
+
+**PASS exploratorio de la comparación, sin activación por defecto.** En la versión `37291df` se alternaron control, recuperación, recuperación y control. Cada pasada usó 182 intervalos de Diablo IV, 64 movimientos de stick, 1280 × 720, Wi-Fi de casa y 5000 kbps de límite. La prueba se hizo sin grabación, panel, adaptación, diagnóstico ni otras variantes. Los cuatro registros cerraron sin perder filas.
+
+| Indicador | E1 | F1 | F2 | E2 | Control | Recuperación |
+|---|---:|---:|---:|---:|---:|---:|
+| FPS medios | 58,45 | 59,86 | 58,96 | 58,59 | 58,52 | 59,41 |
+| Edad local p95 en ms | 55,28 | 34,46 | 52,28 | 51,31 | 55,28 | 46,99 |
+| Rechazos | 37 | 7 | 59 | 88 | 125 | 66 |
+| Congelaciones por desbordamiento | 6 | 1 | 3 | 1 | 7 | 4 |
+| Pausas de 100 ms o más | 15 | 2 | 19 | 17 | 32 | 21 |
+| Pausas de 250 ms o más | 5 | 0 | 2 | 5 | 10 | 2 |
+| Pausa máxima en ms | 673,19 | 162,35 | 667,83 | 460,64 | 673,19 | 667,83 |
+| Máximo de cola estimada en ms | 393,10 | 144,33 | 188,90 | 468,95 | 468,95 | 188,90 |
+
+F1 no necesitó reintentos y F2 registró 30. La menor presión de red en las dos pasadas con recuperación impide aislar el efecto del cambio. El tiempo observado por pausa larga pasó de 36,4 a 182 segundos. La pausa más larga apenas cambió. Repetir con perturbaciones controladas antes de generalizar a una conexión móvil.
+
+Se puede repetir el cálculo principal con `python3 docs/examples/compare_abba_input.py --flag safe_recovery E1.csv F1.csv F2.csv E2.csv`. Para las pausas largas, sumar `present_gap_250ms` de los intervalos 10 a 191, ambos inclusive. Los registros y clips permanecen en el equipo de prueba.

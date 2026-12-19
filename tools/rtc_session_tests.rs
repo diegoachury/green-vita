@@ -722,3 +722,359 @@ fn a_guide_pulse_and_held_buttons_end_released() {
         assert_eq!((last.nexus, last.a), (0., 0.), "edges {edges}");
     }
 }
+
+// ---- the recorder cuts for a loss, not for a copy ------------------------------
+/// One NAL in `parts` FU-A packets (two or more), or a single packet.
+fn fu(enc: &mut Encoder, idr: bool, parts: usize) -> Vec<Rtp> {
+    let mut f = enc.frame(None, parts);
+    let nal = if idr { 5 } else { 1 };
+    for (i, p) in f.iter_mut().enumerate() {
+        let (tag, id) = ((p.ts / FRAME) as u8, i as u8);
+        p.payload = match (parts, i) {
+            (1, _) => vec![0x60 | nal, 0x88, id, tag, 0xAA],
+            (_, 0) => vec![0x7C, 0x80 | nal, 0x88, id, tag],
+            (n, i) if i == n - 1 => vec![0x7C, 0x40 | nal, id, tag],
+            _ => vec![0x7C, nal, id, tag],
+        };
+    }
+    f
+}
+
+/// A session that records from its first IDR, at the sequence and timestamp wrap.
+fn recording(quality: Profile) -> (Rig, recording::Listener, Vec<u32>) {
+    let mut r = Rig::new(quality);
+    (r.enc.seq, r.enc.ts) = (65_530, u32::MAX - 4 * FRAME);
+    let port = r.s.video.rtp.recording.feed.listen(384);
+    let mut k = r.enc.idr();
+    k[1].payload = vec![0x68, 0xC0, 0x88];
+    k[2].payload = vec![0x65, 0x88, 0, 0, 0xAA];
+    let start = fu(&mut r.enc, false, 2);
+    r.send(&k);
+    r.send(&start);
+    let sent = vec![k[0].ts, start[0].ts];
+    (r, port, sent)
+}
+
+/// Plays `damage` on a two-packet frame `p`, with the next frame `n` at hand, then
+/// 59 frames and an IDR. Returns what was recorded and everything that was sent
+/// (the IDR last).
+fn record_through(
+    quality: Profile,
+    next: usize,
+    damage: impl Fn(&mut Rig, &[Rtp], &[Rtp]),
+) -> (Vec<u32>, Vec<u32>, recording::Window) {
+    let (mut r, port, mut sent) = recording(quality);
+    let p = fu(&mut r.enc, false, 2);
+    let n = fu(&mut r.enc, false, next);
+    damage(&mut r, &p, &n);
+    sent.extend([p[0].ts, n[0].ts]);
+    for _ in 0..58 {
+        let f = fu(&mut r.enc, false, next);
+        r.send(&f);
+        sent.push(f[0].ts);
+    }
+    r.quiet(ms(60));
+    let k = fu(&mut r.enc, true, 1);
+    r.send(&k);
+    sent.push(k[0].ts);
+    let got = port.frames().iter().map(|f| f.0).collect();
+    (got, sent, r.s.video.rtp.recording.feed.take_stats())
+}
+
+/// Both clocks, and a next frame of one or two packets.
+fn each_setting(check: impl Fn(Profile, usize)) {
+    for arrival_deadlines in [false, true] {
+        for next in [1, 2] {
+            check(Profile { arrival_deadlines, ..Default::default() }, next);
+        }
+    }
+}
+
+#[test]
+fn copies_of_a_recorded_frame_do_not_cut_the_recording() {
+    type Damage = fn(&mut Rig, &[Rtp], &[Rtp]);
+    let cases: [(&str, Damage, u64); 6] = [
+        ("no copy", |r, p, n| { r.send(&[p[1].clone(), p[0].rtx(100)]); r.send(n) }, 0),
+        ("late original", |r, p, n| { r.send(&[p[1].clone(), p[0].rtx(100), p[0].clone()]); r.send(n) }, 1),
+        ("second RTX", |r, p, n| { r.send(&[p[1].clone(), p[0].rtx(100), p[0].rtx(101)]); r.send(n) }, 1),
+        ("copy of the end", |r, p, n| { r.send(&[p[1].clone(), p[0].rtx(100), p[1].rtx(101)]); r.send(n) }, 1),
+        ("whole copy", |r, p, n| {
+            r.send(&[p[1].clone(), p[0].rtx(100), p[0].rtx(101), p[1].rtx(102)]);
+            r.send(n)
+        }, 1),
+        ("repaired after the next frame", |r, p, n| {
+            r.send(&[p[1].clone()]);
+            r.send(n);
+            r.send(&[p[0].rtx(100)]);
+        }, 0),
+    ];
+    each_setting(|quality, next| {
+        for (name, damage, copies) in &cases {
+            let (got, sent, row) = record_through(quality, next, damage);
+            assert_eq!(got, sent, "{name}, next of {next}");
+            assert_eq!((row.skipped, row.cuts), (0, [0; 5]), "{name}");
+            assert_eq!(row.replayed, *copies, "{name}, next of {next}");
+        }
+    });
+}
+
+#[test]
+fn a_real_loss_cuts_from_the_first_dependent_frame_to_the_idr() {
+    type Damage = fn(&mut Rig, &[Rtp], &[Rtp]);
+    let cases: [(&str, Damage, [u64; 5]); 5] = [
+        ("whole frame lost", |r, _, n| r.send(n), [0, 0, 0, 0, 1]),
+        ("end lost", |r, p, n| { r.send(&p[..1]); r.send(n) }, [1, 0, 0, 0, 0]),
+        ("start lost", |r, p, n| { r.send(&p[1..]); r.quiet(ms(60)); r.send(n) }, [0, 1, 0, 0, 0]),
+        // Same timestamp, one packet past the end of the frame recorded.
+        ("not a copy", |r, p, n| {
+            let mut other = p[0].clone();
+            other.seq = p[1].seq.wrapping_add(1);
+            r.send(&[p[1].clone(), p[0].rtx(100), other]);
+            r.send(n);
+        }, [1, 0, 0, 0, 0]),
+        ("not a copy, before the start", |r, p, n| {
+            let mut other = p[0].clone();
+            other.seq = p[0].seq.wrapping_sub(1);
+            r.send(&[p[1].clone(), p[0].rtx(100), other]);
+            r.send(n);
+        }, [1, 0, 0, 0, 0]),
+    ];
+    each_setting(|quality, next| {
+        for (name, damage, cuts) in &cases {
+            let (got, sent, row) = record_through(quality, next, damage);
+            let whole = if name.starts_with("not") { 3 } else { 2 };
+            let mut want = sent[..whole].to_vec();
+            want.extend(sent.last());
+            assert_eq!(got, want, "{name}, next of {next}");
+            assert_eq!(row.cuts, *cuts, "{name}");
+            assert_eq!((row.idr_back, row.skipped, row.replayed), (1, 59, 0), "{name}");
+            assert!(row.idr_wait_max_ms >= 60, "{name}: {row:?}");
+        }
+    });
+}
+
+/// Packets without payload use up sequence numbers: not a loss if they arrived, a
+/// possible one if they did not or if the number is one of RTX.
+#[test]
+fn padding_explains_a_gap_only_if_it_arrived_in_the_stream() {
+    for (lost, pt, cut) in [(false, PT, 0), (true, PT, 1), (false, RTX_PT, 1)] {
+        let (mut r, port, mut sent) = recording(Profile::default());
+        for i in 0..4 {
+            let (seq, ts) = (r.enc.seq, r.enc.ts);
+            r.enc.seq = seq.wrapping_add(1);
+            if i != 2 {
+                r.send(&[Rtp { pt: PT, seq, ts, marker: false, payload: Vec::new() }]);
+            } else if !lost {
+                r.send(&[Rtp { pt, seq, ts, marker: false, payload: Vec::new() }]);
+            }
+            let f = fu(&mut r.enc, false, 2);
+            r.send(&f);
+            if i < 2 || cut == 0 {
+                sent.push(f[0].ts);
+            }
+        }
+        let got: Vec<u32> = port.frames().iter().map(|f| f.0).collect();
+        assert_eq!(got, sent, "lost {lost} pt {pt}");
+        let row = r.s.video.rtp.recording.feed.take_stats();
+        assert_eq!((row.cuts[4], row.skipped), (cut, cut * 2));
+    }
+}
+
+/// The next frame is repaired first and leaves the assembler ahead of the loss.
+#[test]
+fn a_repaired_frame_is_not_recorded_over_an_older_loss() {
+    for deadlines in [false, true] {
+        let quality = Profile { arrival_deadlines: deadlines, ..Default::default() };
+        let (got, sent, row) = record_through(quality, 2, |r, p, n| {
+            r.send(&p[..1]);
+            r.send(&[n[1].clone(), n[0].rtx(100)]);
+        });
+        assert_eq!(got, [sent[0], sent[1], *sent.last().unwrap()]);
+        assert_eq!((row.cuts, row.skipped), ([1, 0, 0, 0, 0], 59));
+    }
+}
+
+#[test]
+fn an_idr_of_one_packet_ends_the_cut_it_reveals() {
+    each_setting(|quality, next| {
+        let (mut r, port, mut sent) = recording(quality);
+        let lost = fu(&mut r.enc, false, 2);
+        r.send(&lost[..1]);
+        for (idr, parts) in [(true, 1), (false, next), (false, next)] {
+            let f = fu(&mut r.enc, idr, parts);
+            r.send(&f);
+            sent.push(f[0].ts);
+        }
+        let got: Vec<u32> = port.frames().iter().map(|f| f.0).collect();
+        assert_eq!(got, sent, "next of {next}");
+        let row = r.s.video.rtp.recording.feed.take_stats();
+        assert_eq!((row.cuts, row.idr_back, row.skipped), ([1, 0, 0, 0, 0], 1, 0));
+    });
+}
+
+/// The access unit that a whole frame makes.
+fn annex_b(frame: &[Rtp]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in frame {
+        if p.payload[0] & 31 != 28 {
+            out.extend([0, 0, 0, 1]);
+            out.extend(&p.payload);
+            continue;
+        }
+        if p.payload[1] & 0x80 != 0 {
+            out.extend([0, 0, 0, 1, p.payload[0] & 0x60 | p.payload[1] & 31]);
+        }
+        out.extend(&p.payload[2..]);
+    }
+    out
+}
+
+/// (arrival µs, packet), and the frames as sent. Every frame gets at least one packet through before the
+/// next frame starts, unless `whole` frames may vanish. Losses, late packets,
+/// repairs, and copies of packets that had arrived.
+fn copies(seed: u64, whole: bool, padding: bool) -> (Vec<(u64, Rtp)>, Vec<(u32, Vec<u8>)>) {
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut enc = Encoder::new();
+    (enc.seq, enc.ts) = (65_500, u32::MAX - 9 * FRAME);
+    let (mut out, mut order, mut rtx) = (Vec::new(), Vec::new(), 0u16);
+    for i in 0..40u64 {
+        let t = 10_000 + i * 16_667;
+        let mut f = if i == 0 { enc.idr() } else {
+            let idr = rng.below(10) == 0;
+            fu(&mut enc, idr, 1 + rng.below(5) as usize)
+        };
+        if i == 0 {
+            f[1].payload = vec![0x68, 0xC0, 0x88];
+            f[2].payload = vec![0x65, 0x88, 0, 0, 0xAA];
+        }
+        order.push((f[0].ts, annex_b(&f)));
+        if padding && i % 3 == 0 {
+            // Its numbers come between this frame and the next one.
+            for _ in 0..1 + i % 4 {
+                let ts = f[0].ts;
+                out.push((t + 16_000, Rtp { pt: PT, seq: enc.seq, ts, marker: false, payload: Vec::new() }));
+                enc.seq = enc.seq.wrapping_add(1);
+            }
+        }
+        let vanish = whole && i > 0 && rng.below(30) == 0;
+        let anchor = rng.below(f.len() as u64) as usize;
+        for (k, p) in f.into_iter().enumerate() {
+            let at = t + k as u64 * 300;
+            let late = at + 2_000 + rng.below(45_000);
+            let fate = if vanish { 1 } else if k == anchor || i == 0 { 9 } else { rng.below(60) };
+            match fate {
+                // Lost and repaired, half of the time twice.
+                0 | 3 | 4 => {
+                    let late = if fate == 0 { late } else { at + 2_000 + rng.below(9_000) };
+                    for copy in 0..1 + rng.below(2) {
+                        rtx += 1;
+                        out.push((late + copy * 1_500, p.rtx(rtx)));
+                    }
+                }
+                1 => {}
+                2 => out.push((at + rng.below(14_000), p.clone())),
+                _ => out.push((at, p.clone())),
+            }
+            if !vanish && rng.below(6) == 0 {
+                rtx += 1;
+                out.push((late + rng.below(9_000), if rng.below(2) == 0 { p.rtx(rtx) } else { p }));
+            }
+        }
+    }
+    out.sort_by_key(|(at, _)| *at);
+    (out, order)
+}
+
+#[derive(Default)]
+struct Tally {
+    recorded: usize,
+    sent: usize,
+    /// P frames recorded without the frame they predict from.
+    orphans: u64,
+    /// Frames recorded twice or behind a newer one.
+    disorder: u64,
+    replayed: u64,
+    cuts: u64,
+    /// Of those, for a gap that nothing explains.
+    gap_cuts: u64,
+    /// Everything the game side saw: access units, keyframe requests, NACKs.
+    game: u64,
+}
+
+fn record_copies(whole: bool, deadlines: bool, padding: bool, recorder: bool) -> Tally {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut sum = Tally::default();
+    let mut game = DefaultHasher::new();
+    let budget = &crate::media_stage::assembler::ADAPTIVE_BUDGET_US;
+    let kept = budget.load(Relaxed);
+    for seed in 1..=400 {
+        budget.store(kept, Relaxed);
+        let (plan, order) = copies(seed, whole, padding);
+        let worker = VideoDecodeWorker::default();
+        let mut rtp = receiver::VideoRtp::new();
+        rtp.configure(seed % 2 == 0, deadlines);
+        let port = recorder.then(|| rtp.recording.feed.listen(384));
+        let mut stats = receiver::VideoSampleStats::default();
+        for (at, p) in &plan {
+            let mut kf = false;
+            if deadlines {
+                rtp.flush_expired(&worker, &mut kf, &mut stats, 1_000 + at);
+            }
+            rtp.socket_stamp = Some(1_000 + at);
+            rtp.receive(&worker, p.packet(), &mut kf);
+            (kf, rtp.take_pending_nacks(), rtp.recovery_open()).hash(&mut game);
+        }
+        let mut kf = false;
+        rtp.flush_expired(&worker, &mut kf, &mut stats, 1_000 + plan.last().unwrap().0 + 400_000);
+        let log = worker.log.lock().unwrap();
+        for s in log.iter() {
+            (s.ts, &s.data, s.idr).hash(&mut game);
+        }
+        worker.resyncs.load(Relaxed).hash(&mut game);
+
+        let got = port.map(|p| p.frames()).unwrap_or_default();
+        let place = |ts: u32| order.iter().position(|o| o.0 == ts).unwrap();
+        let mut before: Option<usize> = None;
+        for (ts, key, data) in &got {
+            let here = place(*ts);
+            sum.disorder += u64::from(before.is_some_and(|b| here <= b));
+            sum.orphans += u64::from(!key && here.checked_sub(1) != before);
+            before = Some(here);
+            assert_eq!(*data, order[here].1, "seed {seed}: whole and unchanged");
+        }
+        let row = rtp.recording.feed.take_stats();
+        sum.recorded += got.len();
+        sum.sent += order.len();
+        sum.gap_cuts += row.cuts[4];
+        sum.replayed += row.replayed;
+        sum.cuts += row.cuts.iter().sum::<u64>();
+    }
+    budget.store(kept, Relaxed);
+    sum.game = game.finish();
+    sum
+}
+
+/// 400 random streams: what is recorded can always be decoded.
+#[test]
+fn no_frame_is_recorded_without_its_reference() {
+    std::sync::LazyLock::force(&receiver::RX_CLOCK);
+    media::set_negotiated_rtx_map(HashMap::from([(RTX_PT, PT)]));
+    std::thread::sleep(ms(1_200)); // the schedules must end in the past
+    for (whole, padding) in [(false, false), (true, false), (false, true), (true, true)] {
+        for deadlines in [false, true] {
+            let t = record_copies(whole, deadlines, padding, true);
+            let off = record_copies(whole, deadlines, padding, false);
+            assert_eq!(t.game, off.game, "the game cannot tell");
+            println!(
+                "whole={whole} padding={padding} deadlines={deadlines}: recorded {}/{} orphans {} disorder {} \
+                 replayed {} cuts {} of them gaps {} game {:016x}",
+                t.recorded, t.sent, t.orphans, t.disorder, t.replayed, t.cuts, t.gap_cuts, t.game
+            );
+            assert_eq!(t.disorder, 0);
+            assert_eq!(t.orphans, 0);
+            // A frame lost whole is the one loss the assembler never reports.
+            assert_eq!(t.gap_cuts > 0, whole);
+            assert!(t.replayed > 20 && t.cuts > 100 && t.recorded > 5_000);
+        }
+    }
+}

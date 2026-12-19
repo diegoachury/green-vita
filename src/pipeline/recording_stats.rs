@@ -6,6 +6,23 @@ use std::time::Duration;
 /// A packet that took the writer thread longer than this.
 const SLOW: Duration = Duration::from_millis(50);
 
+/// Why the recording had to be cut until an IDR. One cause per cut: the damage
+/// that opened it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cut {
+    /// Only the end is missing: no marker, no hole, start seen.
+    Tail,
+    /// The start is missing.
+    Start,
+    /// Packets are missing in between.
+    Holes,
+    /// Oversize or malformed.
+    Discarded,
+    /// Sequence numbers before a frame that nothing received explains. A frame
+    /// lost whole looks like this: nobody reports it.
+    Gap,
+}
+
 #[derive(Default)]
 pub(crate) struct Stats {
     /// Packets waiting in the queue now.
@@ -19,6 +36,10 @@ pub(crate) struct Stats {
     write_slow: AtomicU64,
     skipped: AtomicU64,
     gap_max_ms: AtomicU64,
+    replayed: AtomicU64,
+    cuts: [AtomicU64; 5],
+    idr_back: AtomicU64,
+    idr_wait_max_ms: AtomicU64,
     last_video_ms: AtomicU32,
 }
 
@@ -40,6 +61,14 @@ pub(crate) struct Window {
     pub(crate) skipped: u64,
     /// Longest time between two frames that entered the queue.
     pub(crate) gap_max_ms: u64,
+    /// Copies of packets of a frame already recorded. They cut nothing.
+    pub(crate) replayed: u64,
+    /// Cuts opened, by `Cut`.
+    pub(crate) cuts: [u64; 5],
+    /// Cuts closed by an IDR.
+    pub(crate) idr_back: u64,
+    /// Longest of those, from the damage to the IDR.
+    pub(crate) idr_wait_max_ms: u64,
 }
 
 impl Stats {
@@ -70,6 +99,16 @@ impl Stats {
     }
     pub(crate) fn skipped(&self) {
         self.skipped.fetch_add(1, Relaxed);
+    }
+    pub(crate) fn replayed(&self) {
+        self.replayed.fetch_add(1, Relaxed);
+    }
+    pub(crate) fn cut(&self, cause: Cut) {
+        self.cuts[cause as usize].fetch_add(1, Relaxed);
+    }
+    pub(crate) fn idr_back(&self, waited: Duration) {
+        self.idr_back.fetch_add(1, Relaxed);
+        self.idr_wait_max_ms.fetch_max(waited.as_millis() as u64, Relaxed);
     }
     /// `since_start`: monotonic time of any fixed origin.
     pub(crate) fn video(&self, since_start: Duration) {
@@ -106,6 +145,10 @@ impl Stats {
             write_slow: take(&self.write_slow),
             skipped: take(&self.skipped),
             gap_max_ms: take(&self.gap_max_ms),
+            replayed: take(&self.replayed),
+            cuts: std::array::from_fn(|i| take(&self.cuts[i])),
+            idr_back: take(&self.idr_back),
+            idr_wait_max_ms: take(&self.idr_wait_max_ms),
         }
     }
 }
@@ -144,6 +187,22 @@ mod tests {
         let row = stats.drain();
         assert_eq!((row.peak_packets, row.peak_bytes, row.refused_packets), (384, 384, 1));
         assert_eq!(stats.reserve(), 385, "the slot was given back");
+    }
+
+    #[test]
+    fn cuts_by_cause_and_the_wait_for_an_idr() {
+        let stats = Stats::default();
+        for cause in [Cut::Tail, Cut::Start, Cut::Holes, Cut::Holes, Cut::Discarded, Cut::Gap] {
+            stats.cut(cause);
+        }
+        stats.idr_back(ms(40));
+        stats.idr_back(ms(900));
+        stats.replayed();
+        let row = stats.drain();
+        assert_eq!(row.cuts, [1, 1, 2, 1, 1]);
+        assert_eq!((row.idr_back, row.idr_wait_max_ms), (2, 900));
+        assert_eq!(row.replayed, 1);
+        assert_eq!(stats.drain(), Window::default());
     }
 
     #[test]

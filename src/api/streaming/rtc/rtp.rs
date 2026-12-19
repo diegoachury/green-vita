@@ -156,6 +156,7 @@ pub(crate) struct VideoRtp {
 /// 8b (STAGE8-REDO-SPEC §6.1): a completed AU handed to `finish_au`.
 struct ResolvedAu {
     data: Vec<u8>,
+    first_sequence: u16,
     marker_sequence: u16,
     timestamp: u32,
     first_packet_at: Instant,
@@ -274,6 +275,9 @@ impl VideoRtp {
             }
         }
         if packet.payload.is_empty() {
+            if !crate::api::streaming::rtc::media::is_negotiated_rtx_pt(packet.header.payload_type) {
+                self.recording.padding(packet.header.sequence_number);
+            }
             if self.next_sequence == Some(packet.header.sequence_number) {
                 self.next_sequence = Some(packet.header.sequence_number.wrapping_add(1));
             }
@@ -323,9 +327,7 @@ impl VideoRtp {
         });
 
         // Feed the packet to the access-unit assembler; every outcome goes
-        // through handle_outcome. Queued outcomes drain before the direct
-        // one: an older AU forced out by this packet's newer timestamp
-        // resolves BEFORE the AU this packet completes.
+        // through handle_outcome (see `dispatch` for their order).
         let shadow_now = self.packet_time(arrival, now_us, packet_timestamp);
         let late_before = self.shadow.late_after_resolve();
         self.resolve_due(shadow_now, worker, keyframe_requested, &mut stats, &mut frame_was_damaged);
@@ -336,18 +338,7 @@ impl VideoRtp {
             &packet.payload,
             shadow_now,
         );
-        while let Some(outcome) = self.shadow.poll_outcome() {
-            self.handle_outcome(
-                outcome, false, worker, keyframe_requested, &mut stats,
-                &mut frame_was_damaged,
-            );
-        }
-        if let Some(outcome) = direct {
-            self.handle_outcome(
-                outcome, false, worker, keyframe_requested, &mut stats,
-                &mut frame_was_damaged,
-            );
-        }
+        self.dispatch(direct, worker, keyframe_requested, &mut stats, &mut frame_was_damaged);
         if let Some(outcome) = self.shadow.flush_due(shadow_now) {
             self.handle_outcome(
                 outcome, true, worker, keyframe_requested, &mut stats,
@@ -472,9 +463,11 @@ impl VideoRtp {
         keyframe_requested: &mut bool,
         mut stats: VideoSampleStats,
         frame_was_damaged: bool,
+        recorded: Option<bool>,
     ) -> VideoSampleStats {
         let ResolvedAu {
             data,
+            first_sequence,
             marker_sequence,
             ..
         } = au;
@@ -577,7 +570,14 @@ impl VideoRtp {
             note(Kind::IdArrival, au.timestamp, data.len() as u32);
         }
         // Capture complete Xbox frames before the device's decode queue.
-        if self.recording.video(au.timestamp, unit.has_idr, unit.resolution, &data) {
+        let ask = match recorded {
+            // Recorded by `dispatch`. Ask only if it still waits for an IDR.
+            Some(ask) => ask && self.recording.armed(),
+            None => self.recording.video(
+                au.timestamp, (first_sequence, marker_sequence), unit.has_idr, unit.resolution, &data,
+            ),
+        };
+        if ask {
             *keyframe_requested = true;
             self.open_repair(Origin::Start);
         }
@@ -853,6 +853,83 @@ impl VideoRtp {
         }
     }
 
+    /// Outcomes of one `push`, in the order the decoder has always had them:
+    /// the queue, then `direct`. That is not the order of the stream. `direct`
+    /// left the same queue first, and a repaired frame jumps ahead of the loss
+    /// before it. The recorder needs the real one, or it would keep a frame whose
+    /// reference is lost, so it sees the batch first, sorted by RTP timestamp.
+    fn dispatch(
+        &mut self,
+        direct: Option<AssemblyOutcome>,
+        worker: &VideoDecodeWorker,
+        keyframe_requested: &mut bool,
+        stats: &mut VideoSampleStats,
+        frame_was_damaged: &mut bool,
+    ) {
+        let (direct, first) = match (direct, self.shadow.poll_outcome()) {
+            // Several at once, and the recorder cares.
+            (Some(direct), Some(first)) if self.recording.listening() => (direct, first),
+            (direct, mut next) => {
+                while let Some(outcome) = next {
+                    self.handle_outcome(outcome, false, worker, keyframe_requested, stats, frame_was_damaged);
+                    next = self.shadow.poll_outcome();
+                }
+                if let Some(outcome) = direct {
+                    self.handle_outcome(outcome, false, worker, keyframe_requested, stats, frame_was_damaged);
+                }
+                return;
+            }
+        };
+        let timestamp = |outcome: &AssemblyOutcome| match outcome {
+            AssemblyOutcome::Complete(desc) | AssemblyOutcome::Damaged(desc) => desc.rtp_ts,
+            AssemblyOutcome::Discarded { rtp_ts, .. } => *rtp_ts,
+        };
+        let base = timestamp(&direct);
+        let mut batch = vec![first];
+        batch.extend(std::iter::from_fn(|| self.shadow.poll_outcome()));
+        batch.push(direct);
+        // Stable: of two with one timestamp, the first out of the assembler.
+        let mut order: Vec<usize> = (0..batch.len()).collect();
+        order.rotate_right(1);
+        order.sort_by_key(|&i| timestamp(&batch[i]).wrapping_sub(base) as i32);
+        let mut asks = vec![false; batch.len()];
+        for i in order {
+            asks[i] = self.record(&batch[i]);
+        }
+        for (outcome, ask) in batch.into_iter().zip(asks) {
+            self.handle_recorded(
+                outcome, Some(ask), false, worker, keyframe_requested, stats, frame_was_damaged,
+            );
+        }
+    }
+
+    /// Shows one outcome to the recorder only. True if it asks for an IDR.
+    fn record(&mut self, outcome: &AssemblyOutcome) -> bool {
+        use crate::pipeline::recording::Cut;
+        match outcome {
+            AssemblyOutcome::Complete(desc) => {
+                let unit = inspect_h264_access_unit(&desc.data);
+                return self.recording.video(
+                    desc.rtp_ts, (desc.first_seq, desc.last_seq), unit.has_idr, unit.resolution, &desc.data,
+                );
+            }
+            AssemblyOutcome::Damaged(desc) => {
+                let cause = if desc.holes > 0 {
+                    Cut::Holes
+                } else if !desc.had_first_slice {
+                    Cut::Start
+                } else {
+                    Cut::Tail
+                };
+                self.recording.damaged(desc.rtp_ts, Some((desc.first_seq, desc.last_seq)), cause);
+            }
+            AssemblyOutcome::Discarded { rtp_ts, .. } => {
+                self.recording.damaged(*rtp_ts, None, Cut::Discarded);
+            }
+        }
+        false
+    }
+
     /// One assembler outcome -> decode submission or damage handling.
     /// - `Complete` → `finish_au` (§6.1 checklist order unchanged). The AU's
     ///   first-packet Instant is reconstructed from the descriptor's
@@ -878,6 +955,26 @@ impl VideoRtp {
         stats: &mut VideoSampleStats,
         frame_was_damaged: &mut bool,
     ) {
+        self.handle_recorded(
+            outcome, None, via_hold, worker, keyframe_requested, stats, frame_was_damaged,
+        );
+    }
+
+    /// `recorded`: what `record` answered, if the recorder has seen it already.
+    fn handle_recorded(
+        &mut self,
+        outcome: AssemblyOutcome,
+        recorded: Option<bool>,
+        via_hold: bool,
+        worker: &VideoDecodeWorker,
+        keyframe_requested: &mut bool,
+        stats: &mut VideoSampleStats,
+        frame_was_damaged: &mut bool,
+    ) {
+        // A complete unit is recorded by `finish_au`, which inspects it anyway.
+        if recorded.is_none() && !matches!(outcome, AssemblyOutcome::Complete(_)) {
+            self.record(&outcome);
+        }
         if via_hold && matches!(outcome, AssemblyOutcome::Complete(_)) {
             METRICS.sh_hold_saved.fetch_add(1, Ordering::Relaxed);
         }
@@ -885,6 +982,7 @@ impl VideoRtp {
             AssemblyOutcome::Complete(desc) => {
                 let au = ResolvedAu {
                     data: desc.data,
+                    first_sequence: desc.first_seq,
                     marker_sequence: desc.last_seq,
                     timestamp: desc.rtp_ts,
                     first_packet_at: *SHADOW_CLOCK
@@ -897,10 +995,10 @@ impl VideoRtp {
                     keyframe_requested,
                     taken,
                     *frame_was_damaged,
+                    recorded,
                 );
             }
             AssemblyOutcome::Damaged(desc) => {
-                self.recording.damaged();
                 // Legacy abandon arm statements (observe_legacy record and
                 // depacketizer reset excepted — see fn doc).
                 self.next_sequence = desc
@@ -932,7 +1030,6 @@ impl VideoRtp {
                 }
             }
             AssemblyOutcome::Discarded { .. } => {
-                self.recording.damaged();
                 // Legacy Invalid arm statements; frame_was_damaged untouched.
                 self.next_sequence = None;
                 *keyframe_requested = true;
@@ -1112,18 +1209,7 @@ impl VideoRtp {
             &unwrapped.payload,
             shadow_now,
         );
-        while let Some(outcome) = self.shadow.poll_outcome() {
-            self.handle_outcome(
-                outcome, false, worker, keyframe_requested, &mut stats,
-                &mut frame_was_damaged,
-            );
-        }
-        if let Some(outcome) = direct {
-            self.handle_outcome(
-                outcome, false, worker, keyframe_requested, &mut stats,
-                &mut frame_was_damaged,
-            );
-        }
+        self.dispatch(direct, worker, keyframe_requested, &mut stats, &mut frame_was_damaged);
         if let Some(outcome) = self.shadow.flush_due(shadow_now) {
             self.handle_outcome(
                 outcome, true, worker, keyframe_requested, &mut stats,

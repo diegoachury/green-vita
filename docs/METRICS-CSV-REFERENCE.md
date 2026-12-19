@@ -1,7 +1,7 @@
 # Metrics CSV reference
 
 **File:** `ux0:data/greenvita-lab/metrics.csv` (greenvita-51) / `ux0:data/xcloud-rust/metrics.csv` (GreenVita). One row per second of each stream, kept in memory and written when the stream ends (`// session_duration_s=…` footer line per session).
-**Source of truth:** `columns()` in `src/streaming/video/metrics_log.rs` (173 columns; the table describes the first releases' 96, the xHome Lab ones are listed [below](#xhome-lab-columns)). Each metric is declared once in `video_metrics!` (`src/streaming/video/metrics.rs`) with a kind:
+**Source of truth:** `columns()` in `src/streaming/video/metrics_log.rs` (181 columns; the table describes the first releases' 96, the xHome Lab ones are listed [below](#xhome-lab-columns)). Each metric is declared once in `video_metrics!` (`src/streaming/video/metrics.rs`) with a kind:
 - **counter**: summed or maxed during the second, then reset (most columns; "max" means the maximum within that second);
 - **gauge**: the latest value, reset at session start (`pli_idr_ms_last`, `pli_idr_ms_max`, `dec_lag`, `repair_budget_us`);
 - **keep**: constant or slow-changing session values (`sr_anc_*`, `probe_*`, `jb_boost`, `jb_depth`, `clk_*`, `rcvbuf_def_bytes`).
@@ -136,6 +136,10 @@ Written by greenvita-51 in every stream. All of them are kept in memory like the
 | `rec_wait_max_us` | µs | Longest time a packet waited for the writer thread. |
 | `rec_write_max_us`, `rec_write_slow` | µs, count | Longest time the writer spent on one packet / packets that took 50 ms or more. |
 | `rec_skipped`, `rec_gap_max_ms` | count, ms | Frames left out while waiting for an IDR / longest gap between recorded frames. Pauses are not gaps. |
+| `rec_replayed` | count | Copies of packets of a frame already in the recording, which the assembler reported as another frame. Ignored by the recorder. |
+| `rec_cut_tail`, `rec_cut_start`, `rec_cut_holes`, `rec_cut_discarded` | count | Cuts opened while recording, by the loss that opened each one: only the end of the frame missing / its start / packets in between / oversize or malformed. Further losses inside a cut are not counted. |
+| `rec_seq_gap` | count | Cuts opened by sequence numbers missing before a frame that neither a frame nor a packet without payload explains: usually a frame lost whole. Like the other causes, only the loss that opened the cut counts. |
+| `rec_idr_back`, `rec_idr_wait_max_ms` | count, ms | Cuts closed by an IDR / longest wait from the loss to that IDR. A pause ends a cut without counting here. |
 | `cap_advice_kbps` | kbps | Cap suggested for the next connection. 0 = none. |
 
 `decode_errors` and `drops` are session totals, not per-second values: use the difference between rows.

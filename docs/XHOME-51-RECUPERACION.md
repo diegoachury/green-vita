@@ -83,8 +83,56 @@ Estos se aplican siempre, también en xCloud. Conviene vigilarlos en la primera 
 - El cuadro ensamblado se entrega a la cola del decodificador sin copiarlo. El grabador conserva su propia copia, porque lo usa otro hilo.
 - El reloj del ensamblador comparte origen con el de recepción. Antes arrancaba con el primer paquete procesado.
 - Si el hilo de grabación desaparece, el aviso es `REC ! I/O` y ya no `REC ! FIFO`.
-- El CSV pasa de 129 a 173 columnas. Son unos 100 a 200 bytes más por segundo en memoria. El archivo se escribe al terminar, como antes.
+- El CSV pasa de 129 a 173 columnas, y a 181 con el diagnóstico de cortes de la grabación. Son unos 100 a 200 bytes más por segundo en memoria. El archivo se escribe al terminar, como antes.
 - `compare_abba.py` trata `decode_errors` como el total acumulado que es. Antes sumaba ese total en cada fila. Los bloques publicados tenían cero errores y no cambian.
+
+## Cortes de la grabación
+
+Muestra de auto.10 (`37291df`), Diablo IV con una pausa: 34,27 s, 465 cuadros, un salto de video de 3119 ms y `rec_skipped` de 1584. La cola no rechazó nada, así que los cuadros se descartaron antes de entrar, en espera de un IDR.
+
+### Causa
+
+Dos comportamientos del ensamblador afectaban al grabador. Se reprodujeron en el host con el receptor de producción.
+
+1. **Copia tomada por pérdida.** Un cuadro espera un paquete, la reparación llega y se entrega completo. El ensamblador vuelve entonces a su marca de tiempo anterior. Si llega otra copia (RTX u original tardío) antes del cuadro siguiente, abre con ella una segunda unidad del mismo cuadro. Al llegar el siguiente la declara dañada, y el grabador cortaba hasta el próximo IDR sin que faltara nada. Si se repite el cuadro entero, salía completo dos veces y se grababa dos veces.
+2. **Orden.** Cuando un paquete resuelve varios cuadros, el receptor no los entrega en el orden de la secuencia. El grabador podía guardar un cuadro P antes de saber que se había perdido su referencia, cortar después de un IDR válido de un solo paquete, o recibir un cuadro reparado detrás del siguiente y perderlo en el reloj.
+
+En las 36 filas del CSV con cola de grabación hay 78 daños sin marcador y 81 reparaciones completadas, casi siempre emparejados, y ningún daño con huecos. Es lo que produce el primer caso. El CSV no lo demuestra: una ráfaga que cruce el límite entre dos cuadros deja la misma huella. `rec_replayed` y `rec_cut_tail` los separan.
+
+### Cambio
+
+- Un daño no corta si sus paquetes pertenecen a un cuadro completo que ya está en la grabación: misma marca RTP que el último grabado y primer y último número de secuencia dentro de los suyos, con vuelta a cero incluida. No se usa el tiempo ni la ausencia de marcador. Todo lo demás corta hasta un IDR, como antes.
+- Una copia completa del último cuadro grabado no se escribe otra vez.
+- Cuando hay varios resultados juntos, el grabador los ve primero, en orden de marca RTP. El decodificador los recibe en el mismo orden de siempre.
+- Un IDR cierra las pérdidas anteriores a él, no una posterior. Si la cola no lo acepta, no reanuda nada.
+- **Corte nuevo.** Si se pierden todos los paquetes de un cuadro, nadie lo notifica, y antes se grababan los cuadros siguientes sin su referencia. Ahora un salto de secuencia antes de un cuadro P corta hasta el siguiente IDR. Solo lo explican los paquetes sin contenido recibidos en el propio flujo de video, hasta 128. Los de RTX no cuentan. En las tres capturas reales del repositorio, con unos 12 800 cuadros, no hay ningún salto entre cuadros.
+
+No cambian el ensamblador, las colas, los límites, los plazos, las solicitudes de cuadro clave por daño ni lo que recibe el decodificador. Única excepción: con la grabación armada, si un IDR y el cuadro siguiente se resuelven a la vez, puede salir una solicitud de IDR menos. El audio y los indicadores siguen igual.
+
+### Límites
+
+- Una pérdida real sigue cortando hasta el IDR. La espera depende de la consola y puede pasar de un segundo.
+- No se reparan en el grabador los cuadros cuyo final llega después de cerrarse. Haría falta guardar los paquetes y retener los cuadros siguientes. Conviene decidirlo con `rec_cut_tail`.
+- **Riesgo de espera larga.** El juego no pide un IDR por un cuadro perdido entero, porque no se entera, y el grabador tampoco lo pide. El corte dura hasta que llegue un IDR por otro motivo. La consola envía uno por su cuenta cada 30 s, así que puede faltar hasta medio minuto de video con el audio completo. Se prefiere ese hueco a guardar imágenes con referencias perdidas. Mirar `rec_seq_gap` junto a `rec_idr_wait_max_ms`.
+- Un paquete sin contenido que se pierde o llega tarde también corta, porque no se puede distinguir de una pérdida.
+- El origen está en el ensamblador y afecta también a la partida: abre reparaciones, pide cuadros clave sin necesidad y puede entregar cuadros en otro orden. Queda fuera de este cambio.
+
+### Ensayo breve
+
+Diablo IV, 5000 kbps, mismas opciones que en auto.10, 60 s de grabación con una pausa y una reanudación. Guardar el CSV.
+
+Comparar tasas, no totales, y siempre con el mismo denominador. En auto.10 fueron 1584 cuadros omitidos: 46,2 por segundo de MKV (34,27 s) o 44,0 por fila del CSV con cola de grabación (36 filas).
+
+| Se comprueba | Se acepta si |
+|---|---|
+| Causa | `rec_replayed` mayor que cero confirma las copias. Si es cero, el ensayo no es concluyente: puede no haberse dado el caso. Mirar entonces las causas `rec_cut_*` y `rec_seq_gap`. |
+| Cortes | Cada hueco largo de `rec_gap_max_ms` coincide con una causa y con su `rec_idr_wait_max_ms`. `rec_skipped` es cero en las filas sin corte abierto. |
+| Mejora | La tasa de `rec_skipped` baja con claridad respecto a 46,2 por segundo de MKV. |
+| Integridad | El MKV se decodifica sin errores de referencia. |
+| Partida | FPS, rechazos, `pli_sent` y congelaciones dentro de la variación normal. |
+| Audio e indicadores | Audio sin saltos y una línea ASS por segundo. |
+
+`rec_cut_tail` no equivale a `dam_markerless`. El primero cuenta cortes abiertos, y dentro de un corte puede haber varios daños más.
 
 ## Medición añadida
 
@@ -158,6 +206,7 @@ python3 -m unittest discover -s docs/examples -p '*_test.py'
 | Mandos | Cinco pulsaciones de 4 ms con un bucle de 20 ms, pulso de la guía y estado final | PASS |
 | Límite sugerido | Caducidad, silencio, atraso local, recuperación, suelo, techo y consentimiento | PASS |
 | Grabación | 384 paquetes y el siguiente, 2 MiB, escritor desaparecido y huecos exactos | PASS |
+| Cortes de la grabación | Copias tardías, pérdidas reales, cuadro perdido entero, paquetes sin contenido, IDR de un paquete, IDR no aceptado por la cola y reparación fuera de orden, con vuelta a cero de secuencia y marca RTP y los dos relojes. Otras 400 secuencias aleatorias en cada una de ocho configuraciones: ningún cuadro P se graba sin su referencia, y el juego recibe lo mismo con la grabación encendida o apagada | PASS |
 | Analizador | Orden, opciones, ventanas, filas sin imagen, coincidencias y errores acumulados | PASS |
 | Ajustes y sus claves | Comprobación de tipos con `serde` simulado. La lectura real del JSON no se ejecutó | NOT_RUN |
 | Textos de Ajustes | Las mismas claves en los 19 idiomas | PASS |
