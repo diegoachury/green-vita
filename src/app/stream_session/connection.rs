@@ -303,7 +303,11 @@ impl App {
                     title_id,
                     session.return_selected,
                     true, // always request 60: the console encodes ~60 regardless of a=framerate (54-session src_fps survey)
-                    self.settings.video_bitrate_kbps,
+                    crate::api::streaming::VideoQuality {
+                        cap_kbps: self.settings.video_bitrate_kbps,
+                        observe: matches!(session.kind, StreamKind::Home)
+                            && self.settings.xhome_auto_balance,
+                    },
                 ) {
                     Ok(streaming) => Ok(AppState::Streaming(streaming)),
                     Err(error) => {

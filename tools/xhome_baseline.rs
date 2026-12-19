@@ -41,7 +41,6 @@ fn candidate_caps_cover_h264_once_and_preserve_audio() {
 }
 
 #[test]
-#[ignore = "Known failure on 0.5.47. Run explicitly with --ignored."]
 fn h264_cap_when_video_is_the_last_media_section() {
     let offer = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=rtpmap:102 H264/90000\r\n";
     let capped = sdp::cap_video_bitrate(offer, 500);

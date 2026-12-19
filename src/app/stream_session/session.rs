@@ -70,12 +70,12 @@ impl StreamingSession {
         title_id: Option<String>,
         return_selected: usize,
         request_60fps: bool,
-        video_bitrate_kbps: u32,
+        quality: crate::api::streaming::VideoQuality,
     ) -> Result<Self> {
         let backend = PlaybackBackend::start_xbox(
             stream,
             request_60fps,
-            video_bitrate_kbps,
+            quality,
         )?;
         let return_target = match kind {
             StreamKind::Cloud => StreamReturnTarget::Titles(return_selected),

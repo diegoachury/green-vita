@@ -25,6 +25,7 @@ pub enum Command {
     SetFrontTouchAuxiliaryButtons { title_id: String, enabled: bool },
     SetStreamDebugMode(StreamDebugMode),
     SetVideoBitrateCap(u32),
+    SetAutoBalance(bool),
     SetRepairWindow(crate::settings::RepairWindow),
     SetLatencyTestMode(bool),
     SetPsButtonCapture(bool),
@@ -41,6 +42,7 @@ enum SettingsRow {
     SwapShouldersTriggers(bool),
     StreamDebug(StreamDebugMode),
     VideoBitrateCap(u32),
+    AutoBalance(bool),
     RepairWindow(crate::settings::RepairWindow),
     LatencyTest(bool),
     PsButtonCapture(bool),
@@ -101,6 +103,7 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
         app.settings.menu_combo(),
         app.settings.ps_button_capture,
     ));
+    rows.push(SettingsRow::AutoBalance(app.settings.xhome_auto_balance));
     rows.push(SettingsRow::VideoBitrateCap(app.settings.video_bitrate_kbps));
     rows.push(SettingsRow::RepairWindow(app.settings.repair_window));
     rows.push(SettingsRow::StreamDebug(app.settings.stream_debug_mode));
@@ -153,7 +156,9 @@ impl SettingsRow {
             Self::SwapShouldersTriggers(_) | Self::PsButtonCapture(_) | Self::MenuShortcut(..) => {
                 Section::Controls
             }
-            Self::VideoBitrateCap(_) | Self::RepairWindow(_) => Section::Video,
+            Self::AutoBalance(_) | Self::VideoBitrateCap(_) | Self::RepairWindow(_) => {
+                Section::Video
+            }
             Self::StreamDebug(_) | Self::LatencyTest(_) => Section::Diagnostics,
             Self::Back => Section::About,
         }
@@ -210,6 +215,11 @@ impl SettingsRow {
                 )),
                 None,
                 Some("settings-menu-shortcut-sub"),
+            ),
+            Self::AutoBalance(enabled) => (
+                plain("settings-xhome-auto"),
+                Some(*enabled),
+                Some("settings-xhome-auto-sub"),
             ),
             Self::VideoBitrateCap(kbps) => {
                 let label = if *kbps == 0 {
@@ -278,6 +288,7 @@ impl SettingsRow {
                 }
                 _ => crate::settings::MenuShortcut::SelectStart,
             }),
+            Self::AutoBalance(enabled) => Command::SetAutoBalance(!enabled),
             Self::VideoBitrateCap(current) => Command::SetVideoBitrateCap(next_bitrate_preset(*current)),
             Self::RepairWindow(policy) => Command::SetRepairWindow(next_repair_window(*policy)),
             Self::StreamDebug(mode) => Command::SetStreamDebugMode(next_debug_mode(*mode)),
@@ -641,6 +652,10 @@ impl App {
             }
             Command::SetLatencyTestMode(enabled) => {
                 self.settings.latency_test_mode = enabled;
+                self.settings.save();
+            }
+            Command::SetAutoBalance(enabled) => {
+                self.settings.xhome_auto_balance = enabled;
                 self.settings.save();
             }
             Command::SetVideoBitrateCap(kbps) => {

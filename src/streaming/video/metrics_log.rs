@@ -15,6 +15,10 @@ use std::sync::{Arc, Mutex};
 /// Extra per-tick values that live on the video receiver rather than in METRICS.
 #[derive(Default)]
 pub(crate) struct RowExtras {
+    pub(crate) requested_cap: u32,
+    pub(crate) auto_next_cap: u32,
+    pub(crate) auto_pressure: bool,
+    pub(crate) auto_local: bool,
     pub(crate) src_fps: u64,
     pub(crate) enc_width: u32,
     pub(crate) enc_height: u32,
@@ -112,7 +116,7 @@ impl MetricsCsvLog {
 }
 
 /// Number of CSV columns.
-pub(crate) const COLUMNS: usize = 98;
+pub(crate) const COLUMNS: usize = 102;
 
 /// The CSV columns of one row, name next to value: the header, the row
 /// writer and the tests all come from this one list, so names and values
@@ -217,6 +221,10 @@ fn columns(t_s: u64, s: &MetricsSnapshot, x: &RowExtras) -> [(&'static str, i64)
         ("shown_age_max_us", s.shown_age_max_us as i64),
         ("hud_blit_max_us", s.hud_blit_max_us as i64),
         ("hud_build_max_us", s.hud_build_max_us as i64),
+        ("requested_cap_kbps", x.requested_cap as i64),
+        ("auto_next_cap_kbps", x.auto_next_cap as i64),
+        ("auto_pressure", i64::from(x.auto_pressure)),
+        ("auto_local", i64::from(x.auto_local)),
     ]
 }
 
@@ -247,7 +255,7 @@ mod tests {
         assert_eq!(header.split(',').count(), COLUMNS);
         assert_eq!(row.split(',').count(), COLUMNS);
         assert!(header.starts_with("t_s,"));
-        assert!(header.ends_with(",shown_age_us,shown_age_max_us,hud_blit_max_us,hud_build_max_us"));
+        assert!(header.ends_with(",requested_cap_kbps,auto_next_cap_kbps,auto_pressure,auto_local"));
     }
 
     #[test]

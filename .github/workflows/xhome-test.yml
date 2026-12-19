@@ -1,0 +1,52 @@
+name: xHome test VPK
+on:
+  push:
+    branches: [feature/xhome-auto-balancer]
+    paths:
+      - 'src/**'
+      - 'tools/**'
+      - 'Cargo.*'
+      - '.github/workflows/xhome-test.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xhome-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container:
+      image: ghcr.io/vita-rust/vitasdk-rs@sha256:351f167c6c0c502baf92502b779cc4b52e9f82ac83efd172911c3ce37b3199cc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Host tests
+        run: |
+          rustc --edition=2024 --test tools/xhome_baseline.rs -o /tmp/baseline
+          /tmp/baseline
+          rustc --edition=2024 --test src/pipeline/auto_balancer.rs -o /tmp/balance
+          /tmp/balance
+      - name: Build test package
+        shell: bash
+        env:
+          RUSTFLAGS: "-C target-feature=-neon"
+        run: |
+          export GIT_SHA="${GITHUB_SHA:0:7}"
+          export BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          cargo vita build vpk --release
+          cd target/armv7-sony-vita-newlibeabihf/release
+          sha256sum green-vita.vpk > green-vita.vpk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xhome-test-${{ github.run_id }}
+          path: |
+            target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+            target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk.sha256
+          if-no-files-found: error
+          retention-days: 1

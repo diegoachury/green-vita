@@ -31,12 +31,12 @@ impl XboxStreamingBackend {
     pub(crate) fn start(
         stream: Stream,
         request_60fps: bool,
-        video_bitrate_kbps: u32,
+        quality: crate::api::streaming::VideoQuality,
     ) -> Result<Self> {
         let worker = worker::spawn(
             stream.clone(),
             request_60fps,
-            video_bitrate_kbps,
+            quality,
         )?;
         Ok(Self {
             stream,

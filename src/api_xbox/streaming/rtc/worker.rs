@@ -16,7 +16,7 @@ use crate::api::streaming::rtc::peer::FeedbackPeer as RTCPeerConnection;
 struct XboxRtcWorkerProvider {
     stream: Stream,
     video_fps: u32,
-    video_bitrate_kbps: u32,
+    quality: crate::api::streaming::VideoQuality,
 }
 
 impl RtcWorkerProvider for XboxRtcWorkerProvider {
@@ -28,6 +28,7 @@ impl RtcWorkerProvider for XboxRtcWorkerProvider {
 
     fn session_config(&self) -> RtcSessionConfig {
         RtcSessionConfig {
+            quality: self.quality,
             stun_server: STUN_SERVER,
             route_probe: ROUTE_PROBE,
             audio_sample_rate: AUDIO_SAMPLE_RATE as u32,
@@ -42,7 +43,7 @@ impl RtcWorkerProvider for XboxRtcWorkerProvider {
     }
 
     async fn exchange_sdp(&self, offer: &RTCSessionDescription) -> Result<String> {
-        let sdp = sdp::cap_video_bitrate(&offer.sdp, self.video_bitrate_kbps);
+        let sdp = sdp::cap_video_bitrate(&offer.sdp, self.quality.cap_kbps);
         // Thread the user's fps switch into the offer (2026-11-01 fix: this
         // call hardcoded 30 while `video_fps` sat unused on the provider).
         // The console reportedly ignores a=framerate (content-driven rate),
@@ -92,7 +93,7 @@ impl RtcWorkerProvider for XboxRtcWorkerProvider {
 pub(crate) fn spawn(
     stream: Stream,
     request_60fps: bool,
-    video_bitrate_kbps: u32,
+    quality: crate::api::streaming::VideoQuality,
 ) -> Result<RtcWorker> {
     let video_fps = if request_60fps {
         UNLOCKED_VIDEO_FPS
@@ -102,6 +103,6 @@ pub(crate) fn spawn(
     RtcWorker::spawn(XboxRtcWorkerProvider {
         stream,
         video_fps,
-        video_bitrate_kbps,
+        quality,
     })
 }

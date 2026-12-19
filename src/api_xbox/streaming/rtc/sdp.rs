@@ -212,6 +212,11 @@ pub(super) fn cap_video_bitrate(sdp: &str, max_kbps: u32) -> String {
         output.push(line.to_owned());
     }
 
+    // A final video section has no subsequent m= line to trigger insertion.
+    if in_video && video_has_h264 && !injected && max_kbps > 0 {
+        output.push(format!("b=AS:{max_kbps}"));
+        output.push(format!("b=TIAS:{}", u64::from(max_kbps) * 1000));
+    }
     let mut result = output.join(newline);
     if trailing_newline {
         result.push_str(newline);

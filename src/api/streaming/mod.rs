@@ -10,6 +10,12 @@ use anyhow::Result;
 use bytes::Bytes;
 use std::sync::Arc;
 
+#[derive(Clone, Copy)]
+pub(crate) struct VideoQuality {
+    pub cap_kbps: u32,
+    pub observe: bool,
+}
+
 pub(crate) enum PlaybackBackendEvent {
     Status(String),
     VideoResolution(u32, u32),
@@ -26,12 +32,12 @@ impl PlaybackBackend {
     pub(crate) fn start_xbox(
         stream: Stream,
         request_60fps: bool,
-        video_bitrate_kbps: u32,
+        quality: crate::api::streaming::VideoQuality,
     ) -> Result<Self> {
         Ok(Self::Xbox(XboxStreamingBackend::start(
             stream,
             request_60fps,
-            video_bitrate_kbps,
+            quality,
         )?))
     }
 

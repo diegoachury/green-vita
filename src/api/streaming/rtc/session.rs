@@ -37,6 +37,7 @@ const INITIAL_VIDEO_GRACE: Duration = Duration::from_millis(500);
 const INITIAL_VIDEO_KEYFRAME_INTERVAL: Duration = Duration::from_millis(500);
 
 pub(crate) struct RtcSessionConfig {
+    pub quality: crate::api::streaming::VideoQuality,
     pub stun_server: &'static str,
     pub route_probe: &'static str,
     pub audio_sample_rate: u32,
@@ -96,7 +97,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
     ) -> Result<Self> {
         let transport =
             RtcTransport::bind(&mut peer, config.stun_server, config.route_probe).await?;
-        let mut video = VideoReceiver::new(config.decoder, direct_output)?;
+        let mut video = VideoReceiver::new(config.decoder, direct_output, config.quality)?;
         // Fresh session: clear the per-session metrics and the slip anchor so the first
         // CSV rows cannot report the previous session's values.
         crate::streaming::video::metrics::reset_session_metrics();

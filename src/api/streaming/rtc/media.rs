@@ -183,6 +183,9 @@ struct VideoStats {
 }
 
 pub(crate) struct VideoReceiver {
+    balancer: Option<crate::pipeline::auto_balancer::Balancer>,
+    requested_cap: u32,
+    warmup_rows: u8,
     track_id: Option<MediaStreamTrackId>,
     receiver_id: Option<RTCRtpReceiverId>,
     ssrc: Option<u32>,
@@ -200,9 +203,18 @@ pub(crate) struct VideoReceiver {
 }
 
 impl VideoReceiver {
-    pub(crate) fn new(config: DecoderConfig, direct_output: Arc<DirectVideoOutput>) -> Result<Self> {
+    pub(crate) fn new(
+        config: DecoderConfig,
+        direct_output: Arc<DirectVideoOutput>,
+        quality: crate::api::streaming::VideoQuality,
+    ) -> Result<Self> {
         let decoder = VideoDecodeWorker::spawn(config, direct_output)?;
         Ok(Self {
+            requested_cap: quality.cap_kbps,
+            warmup_rows: 5,
+            balancer: quality.observe.then(|| {
+                crate::pipeline::auto_balancer::Balancer::new(quality.cap_kbps)
+            }),
             track_id: None,
             receiver_id: None,
             ssrc: None,
@@ -522,6 +534,23 @@ impl VideoReceiver {
         let stats_window = now.duration_since(self.last_stats_report);
         self.last_stats_report = now;
 
+        // Publish inbound video bandwidth (kbps over the elapsed window) for the
+        // Vita-link-headroom investigation.
+        {
+            let total = self.rtp.total_bytes();
+            let kbps = if stats_window.as_secs_f64() > 0.0 {
+                ((total.saturating_sub(self.last_bw_bytes)) as f64 * 8.0
+                    / stats_window.as_secs_f64()
+                    / 1000.0) as u64
+            } else {
+                0
+            };
+            crate::streaming::video::metrics::METRICS
+                .video_bandwidth_kbps
+                .store(kbps, Ordering::Relaxed);
+            self.last_bw_bytes = total;
+        }
+
         // Read current metrics for HUD display first (without draining).
         // The actual draining happens later for CSV logging.
         let performance = crate::streaming::video::video_performance_summary();
@@ -550,8 +579,32 @@ impl VideoReceiver {
             .encoded_resolution
             .unwrap_or((STREAM_WIDTH, STREAM_HEIGHT));
 
+        // The first build records counterfactual decisions only. Feed the
+        // same one-second snapshot as the CSV, including this interval's rate.
+        let warmed_up = self.warmup_rows == 0;
+        self.warmup_rows = self.warmup_rows.saturating_sub(1);
+        let decision = self.balancer.as_mut().map(|balancer| {
+            use crate::pipeline::auto_balancer::Sample;
+            let valid = warmed_up && stats_window.as_millis() <= 1500 && snapshot.rtp_assembly_count > 0;
+            balancer.observe(valid.then_some(Sample {
+                queue_peak_us: snapshot.q_us_max,
+                slip_us: snapshot.stream_slip_us,
+                dam_holes: snapshot.dam_holes,
+                queue_full: snapshot.queue_full,
+                overflow_freezes: snapshot.overflow_freezes,
+                presented: snapshot.presented,
+                source_fps,
+                video_kbps: snapshot.video_bandwidth_kbps,
+                waiting_keyframe: self.rtp.waiting_for_keyframe(),
+            }))
+        });
+
         // Build receiver-level extras for the CSV row.
         let extras = crate::streaming::video::metrics_log::RowExtras {
+            requested_cap: self.requested_cap,
+            auto_next_cap: decision.as_ref().map_or(0, |d| d.next_kbps),
+            auto_pressure: decision.as_ref().is_some_and(|d| d.pressure),
+            auto_local: decision.as_ref().is_some_and(|d| d.local),
             src_fps: source_fps,
             enc_width,
             enc_height,
@@ -577,23 +630,6 @@ impl VideoReceiver {
         let pending_bytes: usize = self.packets.iter().map(|p| p.len()).sum();
         let queue_ms = (pending_bytes.saturating_mul(1000) / 192000) as u64;
         METRICS.audio_queue_ms.store(queue_ms, Ordering::Relaxed);
-
-        // Publish inbound video bandwidth (kbps over the elapsed window) for the
-        // Vita-link-headroom investigation.
-        {
-            let total = self.rtp.total_bytes();
-            let kbps = if stats_window.as_secs_f64() > 0.0 {
-                ((total.saturating_sub(self.last_bw_bytes)) as f64 * 8.0
-                    / stats_window.as_secs_f64()
-                    / 1000.0) as u64
-            } else {
-                0
-            };
-            crate::streaming::video::metrics::METRICS
-                .video_bandwidth_kbps
-                .store(kbps, Ordering::Relaxed);
-            self.last_bw_bytes = total;
-        }
 
         // Publish TWCC per-interval delay summary (median and max us) once per second.
         // 0 unless the manual-TWCC switch is on: we are the RECEIVER, so we
