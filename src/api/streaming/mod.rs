@@ -29,11 +29,13 @@ impl PlaybackBackend {
         stream: Stream,
         request_60fps: bool,
         quality: crate::api::streaming::VideoQuality,
+        recording: crate::pipeline::recording::Feed,
     ) -> Result<Self> {
         Ok(Self::Xbox(XboxStreamingBackend::start(
             stream,
             request_60fps,
             quality,
+            recording,
         )?))
     }
 

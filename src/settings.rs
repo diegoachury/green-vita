@@ -102,7 +102,7 @@ impl Locale {
 pub enum StreamDebugMode {
     #[default]
     Off,
-    /// Mini overlay (TOP-RIGHT): measured bandwidth Mbps + displayed FPS.
+    /// Compact playback, link and battery readout.
     Minimal,
     /// The existing full debug overlay, unchanged.
     Full,

@@ -24,7 +24,7 @@ use crate::streaming::video::{HW_OUTPUT_HEIGHT, HW_OUTPUT_WIDTH};
 const REFRESH: Duration = Duration::from_millis(250);
 
 enum HudRequest {
-    Show { status: String, mode: StreamDebugMode, ppp: f32 },
+    Show { status: String, mode: StreamDebugMode, ppp: f32, badge: &'static str },
     Clear,
 }
 
@@ -32,6 +32,7 @@ enum HudRequest {
 pub(super) struct HudDriver {
     worker: Option<Sender<HudRequest>>,
     last_status: String,
+    last_badge: &'static str,
     last_mode: Option<StreamDebugMode>,
     last_check: Option<Instant>,
     showing: bool,
@@ -57,14 +58,16 @@ impl HudDriver {
         self.last_check = Some(Instant::now());
         let status = app.state.streaming().map(|s| s.status.as_str()).unwrap_or("");
         let mode = app.settings.stream_debug_mode;
-        if self.showing && self.last_mode == Some(mode) && self.last_status == status {
+        let badge = app.state.streaming().map_or("", |s| s.recording.badge());
+        if self.showing && self.last_mode == Some(mode) && self.last_status == status && self.last_badge == badge {
             return;
         }
         self.last_status.clear();
         self.last_status.push_str(status);
+        self.last_badge = badge;
         self.last_mode = Some(mode);
         self.showing = true;
-        self.send(HudRequest::Show { status: status.to_owned(), mode, ppp });
+        self.send(HudRequest::Show { status: status.to_owned(), mode, ppp, badge });
     }
 
     fn send(&mut self, request: HudRequest) {
@@ -151,9 +154,16 @@ fn run_worker(rx: Receiver<HudRequest>) {
                 hud_overlay::publish(None);
                 last_texts = None;
             }
-            HudRequest::Show { status, mode, ppp } => {
+            HudRequest::Show { status, mode, ppp, badge } => {
                 let started = Instant::now();
-                let texts = crate::app::ui::screens::streaming::hud_overlay_texts(&status, mode, ppp);
+                let mut texts = crate::app::ui::screens::streaming::hud_overlay_texts(&status, mode, ppp);
+                if !badge.is_empty() {
+                    texts.push(OverlayText {
+                        x: 16.0, y: HW_OUTPUT_HEIGHT as f32 - 36.0, size_px: 20.0,
+                        align_right: false, color: hud_overlay::rgb(255, 78, 90),
+                        text: badge.into(),
+                    });
+                }
                 if last_texts.as_ref() == Some(&texts) {
                     continue;
                 }

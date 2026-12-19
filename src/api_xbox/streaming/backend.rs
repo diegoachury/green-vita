@@ -32,11 +32,13 @@ impl XboxStreamingBackend {
         stream: Stream,
         request_60fps: bool,
         quality: crate::api::streaming::VideoQuality,
+        recording: crate::pipeline::recording::Feed,
     ) -> Result<Self> {
         let worker = worker::spawn(
             stream.clone(),
             request_60fps,
             quality,
+            recording,
         )?;
         Ok(Self {
             stream,

@@ -32,7 +32,9 @@ jobs:
           /tmp/baseline
           rustc --edition=2024 --test src/pipeline/auto_balancer.rs -o /tmp/balance
           /tmp/balance
-          for module in arrivals downlink_lab xhome; do
+          rustc --edition=2024 --test tools/recording_test.rs -o /tmp/recording
+          /tmp/recording
+          for module in arrivals downlink_lab xhome dashboard; do
             rustc --edition=2024 --test "src/pipeline/$module.rs" -o "/tmp/$module"
             "/tmp/$module"
           done
@@ -44,6 +46,12 @@ jobs:
         run: |
           export GIT_SHA="${GITHUB_SHA:0:7}"
           export BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          # Keep test builds separate from the installed release and its user data.
+          sed -i 's/^title_id = "GREENVITA"/title_id = "GVLAB0001"/;s/^title_name = "GreenVita"/title_name = "GreenVita Lab"/' Cargo.toml
+          grep -q '^title_id = "GVLAB0001"' Cargo.toml
+          find src -type f -name '*.rs' -exec sed -i 's|ux0:data/xcloud-rust|ux0:data/greenvita-lab|g' {} +
+          grep -q 'ux0:data/greenvita-lab/recordings' src/pipeline/recording.rs
+          if grep -r -F 'ux0:data/xcloud-rust' src; then exit 1; fi
           cargo vita build vpk --release
           cd target/armv7-sony-vita-newlibeabihf/release
           sha256sum green-vita.vpk > green-vita.vpk.sha256

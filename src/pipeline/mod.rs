@@ -13,10 +13,13 @@
 
 pub mod arrivals;
 pub mod auto_balancer;
+pub mod dashboard;
 pub mod downlink_lab;
 pub mod xhome;
 pub mod clock;
 pub mod decode;
 pub(crate) mod keyframe;
 pub mod media;
+pub mod mkv;
+pub mod recording;
 pub mod telemetry;

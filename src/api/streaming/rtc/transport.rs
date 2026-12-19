@@ -26,6 +26,8 @@ struct CapturedDatagram {
 /// Per-session counters shared with the receiver's 1 Hz log.
 #[derive(Default)]
 pub(super) struct LinkStats {
+    pub packet_gap_ms: AtomicU32,
+    pub received_bytes: AtomicU32,
     pub offered_bytes: AtomicU32,
     pub discarded: AtomicU32,
     pub queue_max_us: AtomicU32,
@@ -236,6 +238,7 @@ impl RtcTransport {
                 // of the socket; the largest poll-to-poll interval is reported
                 // as rx_gap_max_us (how long this thread went unscheduled).
                 let mut last_poll_at = Instant::now();
+                let mut last_rx: Option<Instant> = None;
                 let mut lab = crate::pipeline::downlink_lab::Downlink::<CapturedDatagram>::new(lab_kbps);
                 let mut epoch: Option<Instant> = None;
                 loop {
@@ -265,6 +268,9 @@ impl RtcTransport {
                     match rx_socket.recv_from(&mut buf) {
                         Ok((n, peer_addr)) => {
                             let at = Instant::now();
+                            if let Some(prev) = last_rx.replace(at) {
+                                rx.packet_gap_ms.fetch_max(at.duration_since(prev).as_millis() as u32, Ordering::Relaxed);
+                            }
                             drained_since_idle += 1;
                             // Raw SR census at the true wire layer (RFC 7983:
                             // V=2 + PT=200; SRTCP keeps the 8-byte header in
@@ -296,6 +302,7 @@ impl RtcTransport {
                                     METRICS.sr_anchor_local_wall_us.store(sr_anchor_local_wall_us, Ordering::Relaxed);
                                 }
                             }
+                            rx.received_bytes.fetch_add(n as u32, Ordering::Relaxed);
                             let datagram = CapturedDatagram {
                                 data: buf[..n].to_vec(),
                                 peer_addr,

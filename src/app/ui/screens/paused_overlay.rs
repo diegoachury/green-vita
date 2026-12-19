@@ -13,6 +13,7 @@ pub enum Command {
     /// detector opens this overlay focused here.
     ReconnectStream,
     Settings,
+    Recording,
     /// 0.5.12: automated round-trip latency probe (6 Xbox-button presses).
     LatencyTest,
     /// Tear the stream down and return to the in-app list; the app keeps running.
@@ -30,6 +31,7 @@ pub(crate) fn menu_items(dev_tools: bool) -> Vec<Command> {
         Command::PressGuideButton,
         Command::ReconnectStream,
         Command::Settings,
+        Command::Recording,
     ];
     if dev_tools {
         items.push(Command::LatencyTest);
@@ -47,6 +49,7 @@ impl Command {
             Self::Resume => "\u{25b6}",
             Self::PressGuideButton => "\u{2302}",
             Self::ReconnectStream => "\u{27f3}",
+            Self::Recording => "REC",
             Self::Settings => "\u{2699}",
             Self::LatencyTest => "\u{23f1}",
             Self::ExitGame => "\u{2715}",
@@ -60,6 +63,7 @@ impl Command {
             Self::Resume => i18n.text("paused-resume"),
             Self::PressGuideButton => i18n.text("paused-xbox-guide"),
             Self::ReconnectStream => i18n.text("paused-reconnect"),
+            Self::Recording => i18n.text("paused-record"),
             Self::Settings => i18n.text("menu-settings"),
             Self::LatencyTest => i18n.text("paused-latency-test"),
             Self::ExitGame => i18n.text("paused-exit-stream"),
@@ -100,10 +104,10 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand
                 });
                 ui.add_space(8.0);
             }
-            ui.add_space(12.0);
-            ui.set_max_width(240.0);
+            ui.add_space(4.0);
 
-            // Six rows fit the Vita screen height; the D-pad moves
+            // Compact rows keep the exit actions accessible with recording and diagnostics.
+            // The D-pad moves
             // `pause_selected` through them (see `handle_paused_overlay_input`).
             let selected_index = match &app.state {
                 AppState::Streaming(streaming) => streaming.pause_selected,
@@ -111,13 +115,24 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand
             };
             for (index, item) in menu_items(app.settings.dev_tools).into_iter().enumerate() {
                 if index > 0 {
-                    ui.add_space(6.0);
+                    ui.add_space(2.0);
                 }
+                let label = if item == Command::Recording {
+                    let rec = &app.state.streaming().unwrap().recording;
+                    let key = rec.label();
+                    if matches!(key, "paused-record-error" | "paused-record-saved") {
+                        format!("{} · {}", i18n.text(key), i18n.text("paused-record"))
+                    } else {
+                        i18n.text(key)
+                    }
+                } else {
+                    item.label(&i18n)
+                };
                 let response = overlay_row(
                     ui,
                     theme,
                     item.icon(),
-                    &item.label(&i18n),
+                    &label,
                     index == selected_index,
                 );
                 if response.clicked() {
@@ -145,7 +160,7 @@ fn overlay_row(
     label: &str,
     selected: bool,
 ) -> egui::Response {
-    const HEIGHT: f32 = 44.0;
+    const HEIGHT: f32 = 34.0;
     const CORNER_RADIUS: f32 = 8.0;
     const ICON_COLUMN_WIDTH: f32 = 40.0;
 
@@ -248,6 +263,15 @@ impl App {
 
     pub(crate) async fn handle_paused_overlay_command(&mut self, command: Command) -> Result<()> {
         match command {
+            Command::Recording => {
+                if let Some(streaming) = self.state.streaming_mut() {
+                    streaming.recording.toggle();
+                    if streaming.recording.active() {
+                        streaming.set_paused(false);
+                        self.menu.open = false;
+                    }
+                }
+            }
             Command::Resume => {
                 if let Some(streaming) = self.state.streaming_mut() {
                     streaming.set_paused(false);

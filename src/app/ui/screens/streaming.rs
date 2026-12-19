@@ -84,7 +84,11 @@ fn build_debug_rows(status: &str) -> Vec<String> {
     let err_val = if err.is_empty() { "0".to_string() } else { err };
     let color_val = if cs.is_empty() { "BT.709".to_string() } else { cs };
 
+    let (battery, wifi) = crate::pipeline::dashboard::device();
     let new_rows: Vec<String> = vec![
+        format!("{:<LABEL_WIDTH$}{:>VALUE_WIDTH$}", format!("FPS {}", f("shown:")), format!("BAT {battery}")),
+        format!("{:<LABEL_WIDTH$}{:>VALUE_WIDTH$}", format!("RX {}kbps", f("rxK:")), format!("Wi-Fi {wifi}")),
+        format!("{:<LABEL_WIDTH$}{:>VALUE_WIDTH$}", format!("Gap {}ms", f("rxGap:")), format!("QF {}", f("qFull:"))),
         format!("{:<LABEL_WIDTH$}{:>VALUE_WIDTH$}", format!("Dec/Pres:{}", dp), format!("Dec/Pip:{}ms", da)),
         format!("{:<LABEL_WIDTH$}{:>VALUE_WIDTH$}", format!("Repl:{}", repl), format!("Skip:{}", skip)),
         format!("{:<LABEL_WIDTH$}{:>VALUE_WIDTH$}", format!("HWbuf:{}", hwb), format!("Lag:{}ms", lag)),
@@ -124,27 +128,15 @@ pub(crate) fn hud_overlay_texts(
     match mode {
         StreamDebugMode::Off => Vec::new(),
         StreamDebugMode::Minimal => {
-            let bandwidth_kbps = crate::streaming::video::metrics::METRICS
-                .video_bandwidth_kbps
-                .load(std::sync::atomic::Ordering::Relaxed);
-            let fps = extract_field(status, "d/p:")
-                .split('/')
-                .nth(1)
-                .and_then(|p| p.trim().parse::<f64>().ok())
-                .unwrap_or(0.0);
-            let size_px = 14.0 * ppp;
-            let line = |y_pt: f32, text: String| OverlayText {
+            use crate::pipeline::dashboard::{compact, device};
+            compact(status, device()).into_iter().enumerate().map(|(n, text)| OverlayText {
                 x: 8.0 * ppp,
-                y: y_pt * ppp,
-                size_px,
+                y: (8.0 + n as f32 * 16.0) * ppp,
+                size_px: 13.0 * ppp,
                 align_right: false,
                 color: rgb(255, 255, 255),
                 text,
-            };
-            vec![
-                line(8.0, format!("bw: {:.2} Mbps", bandwidth_kbps as f64 / 1000.0)),
-                line(26.0, format!("fps: {fps:.1}")),
-            ]
+            }).collect()
         }
         StreamDebugMode::Full => {
             const ROW_HEIGHT: f32 = FULL_HUD_ROW_HEIGHT;
@@ -212,6 +204,14 @@ pub(crate) fn show(
     let mut frame = egui::Frame::central_panel(&ctx.style());
     frame.fill = egui::Color32::TRANSPARENT;
     egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+        let badge = streaming.recording.badge();
+        if !badge.is_empty() {
+            ui.painter().text(
+                ui.max_rect().left_bottom() + egui::vec2(12., -12.),
+                egui::Align2::LEFT_BOTTOM, badge, FontId::monospace(16.),
+                egui::Color32::from_rgb(255, 78, 90),
+            );
+        }
         let elapsed = streaming.hint_started_at.elapsed();
         let alpha = if elapsed < HINT_VISIBLE {
             1.0
@@ -289,7 +289,7 @@ pub(crate) fn show(
                 });
         }
 
-// Debug overlay modes: Full, Minimal (TOP-RIGHT), or Off.
+// Debug overlay modes: Full, Minimal, or Off.
 match app.settings.stream_debug_mode {
     StreamDebugMode::Full if !streaming.status.is_empty() => {
         let rows = build_debug_rows(&streaming.status);
@@ -416,57 +416,17 @@ match app.settings.stream_debug_mode {
         }
     }
     StreamDebugMode::Minimal if !streaming.status.is_empty() => {
-        // Mini overlay: TOP-RIGHT corner, semi-transparent dark rect, white text.
-        // Two lines: bw: {mbps:.2} Mbps and fps: {fps:.1}
-        let bandwidth_kbps = crate::streaming::video::metrics::METRICS
-            .video_bandwidth_kbps
-            .load(std::sync::atomic::Ordering::Relaxed);
-        let bandwidth_mbps = bandwidth_kbps as f64 / 1000.0;
-        // Reuse the same FPS source the full overlay uses: the DISPLAYED
-        // fps from the status "fps d/p" pair (decoded/presented) — TODO 6
-        // requires displayed FPS, not the console's srcfps.
-        let status = &streaming.status;
-        let dp = extract_field(status, "d/p:");
-        let fps = dp
-            .split('/')
-            .nth(1)
-            .and_then(|p| p.trim().parse::<f64>().ok())
-            .unwrap_or(0.0);
-
+        use crate::pipeline::dashboard::{compact, device};
+        let lines = compact(&streaming.status, device());
         egui::Area::new(egui::Id::new("minimal_debug_overlay"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(8.0, 8.0))
+            .anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0))
             .show(ctx, |ui| {
-                let painter = ui.painter();
-
-                // Semi-transparent dark rect
-                let rect = egui::Rect::from_min_size(
-                    egui::pos2(0.0, 0.0),
-                    egui::vec2(200.0, 50.0),
-                );
-                painter.rect_filled(rect, 4.0, egui::Color32::from_black_alpha(128));
-
-                // Bandwidth line
-                let bw_text = format!("bw: {:.2} Mbps", bandwidth_mbps);
-                let g = painter.layout_no_wrap(bw_text.clone(), FontId::monospace(14.0), egui::Color32::WHITE);
-                painter.text(
-                    egui::pos2(8.0 + g.size().x / 2.0, 8.0 + g.size().y / 2.0),
-                    egui::Align2::CENTER_TOP,
-                    bw_text,
-                    FontId::monospace(14.0),
-                    egui::Color32::WHITE,
-                );
-
-                // FPS line
-                let fps_text = format!("fps: {:.1}", fps);
-                let g2 = painter.layout_no_wrap(fps_text.clone(), FontId::monospace(14.0), egui::Color32::WHITE);
-                painter.text(
-                    egui::pos2(8.0 + g2.size().x / 2.0, 28.0 + g2.size().y / 2.0),
-                    egui::Align2::CENTER_TOP,
-                    fps_text,
-                    FontId::monospace(14.0),
-                    egui::Color32::WHITE,
-                );
+                egui::Frame::new().fill(egui::Color32::from_black_alpha(150)).inner_margin(5.0).show(ui, |ui| {
+                    for line in lines {
+                        ui.label(egui::RichText::new(line).font(FontId::monospace(13.0)).color(egui::Color32::WHITE));
+                    }
+                });
             });
     }
     _ => {}

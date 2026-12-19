@@ -17,6 +17,7 @@ struct XboxRtcWorkerProvider {
     stream: Stream,
     video_fps: u32,
     quality: crate::api::streaming::VideoQuality,
+    recording: crate::pipeline::recording::Feed,
 }
 
 impl RtcWorkerProvider for XboxRtcWorkerProvider {
@@ -29,6 +30,7 @@ impl RtcWorkerProvider for XboxRtcWorkerProvider {
     fn session_config(&self) -> RtcSessionConfig {
         RtcSessionConfig {
             quality: self.quality,
+            recording: self.recording.clone(),
             stun_server: STUN_SERVER,
             route_probe: ROUTE_PROBE,
             audio_sample_rate: AUDIO_SAMPLE_RATE as u32,
@@ -94,6 +96,7 @@ pub(crate) fn spawn(
     stream: Stream,
     request_60fps: bool,
     quality: crate::api::streaming::VideoQuality,
+    recording: crate::pipeline::recording::Feed,
 ) -> Result<RtcWorker> {
     let video_fps = if request_60fps {
         UNLOCKED_VIDEO_FPS
@@ -104,5 +107,6 @@ pub(crate) fn spawn(
         stream,
         video_fps,
         quality,
+        recording,
     })
 }

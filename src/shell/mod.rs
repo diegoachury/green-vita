@@ -119,6 +119,13 @@ pub async fn run(mut app: App) -> Result<()> {
         }
 
         for event in event_pump.poll_iter() {
+            if matches!(&event, Event::AppWillEnterBackground { .. }
+                | Event::AppDidEnterBackground { .. } | Event::Quit { .. }
+                | Event::AppTerminating { .. })
+                && let Some(stream) = app.state.streaming()
+            {
+                stream.recording.stop();
+            }
             rear_touch_buttons.handle_event(&event);
             let ime_owned_event = vita_ime_target.is_some();
             if ime_owned_event {
@@ -329,7 +336,8 @@ pub async fn run(mut app: App) -> Result<()> {
         hud.update(
             &app,
             decoder_presents
-                && app.settings.stream_debug_mode != crate::settings::StreamDebugMode::Off,
+                && (app.settings.stream_debug_mode != crate::settings::StreamDebugMode::Off
+                    || app.state.streaming().is_some_and(|s| !s.recording.badge().is_empty())),
             UI_SCALE,
         );
 

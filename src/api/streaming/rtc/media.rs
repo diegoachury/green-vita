@@ -190,7 +190,7 @@ pub(crate) struct VideoReceiver {
     track_id: Option<MediaStreamTrackId>,
     receiver_id: Option<RTCRtpReceiverId>,
     ssrc: Option<u32>,
-    rtp: rtp::VideoRtp,
+    pub(super) rtp: rtp::VideoRtp,
     pub(crate) decoder: VideoDecodeWorker,
     pub(crate) latest_frame: Option<(u64, DecodedFrame)>,
     next_frame_id: u64,
@@ -204,7 +204,7 @@ pub(crate) struct VideoReceiver {
 }
 
 impl VideoReceiver {
-    pub(crate) fn new(
+    pub(super) fn new(
         config: DecoderConfig,
         direct_output: Arc<DirectVideoOutput>,
         quality: crate::api::streaming::VideoQuality,
@@ -692,8 +692,14 @@ impl VideoReceiver {
         let cs_suffix = self.stats.color
             .map(|code| format!(" cs:{}", crate::api::streaming::rtc::rtp::color_matrix_label(code)))
             .unwrap_or_default();
+        let (rx, shown) = crate::pipeline::dashboard::rates(
+            self.link.received_bytes.swap(0, Ordering::Relaxed),
+            snapshot.presented, stats_window.as_micros() as u64,
+        );
+        let gap = self.link.packet_gap_ms.swap(0, Ordering::Relaxed);
+        let full = snapshot.queue_full;
         Some(format!(
-            "enc:{encoded_resolution} srcfps:{source_fps} {performance} wait:{} drop:{} err:{}{cs_suffix}",
+            "rxK:{rx} shown:{shown:.1} qFull:{full} rxGap:{gap} enc:{encoded_resolution} srcfps:{source_fps} {performance} wait:{} drop:{} err:{}{cs_suffix}",
             u8::from(self.rtp.waiting_for_keyframe()),
             self.stats.dropped,
             self.stats.decode_errors,
@@ -707,7 +713,7 @@ fn rtp_stats_scratch() -> crate::api::streaming::rtc::rtp::VideoSampleStats {
 
 pub(crate) struct AudioReceiver {
     track_id: Option<MediaStreamTrackId>,
-    rtp: rtp::AudioRtp,
+    pub(super) rtp: rtp::AudioRtp,
     pub(crate) packets: Vec<Bytes>,
 }
 

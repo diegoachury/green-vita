@@ -52,6 +52,7 @@ pub(crate) struct VideoSampleStats {
 }
 
 pub(super) struct AudioRtp {
+    pub(super) recording: crate::pipeline::recording::Feed,
     samples: SampleBuilder<OpusPacket>,
     payload_type: u8,
 }
@@ -59,6 +60,7 @@ pub(super) struct AudioRtp {
 impl AudioRtp {
     pub(super) fn new(sample_rate: u32, payload_type: u8) -> Self {
         Self {
+            recording: Default::default(),
             samples: SampleBuilder::new(AUDIO_MAX_LATE_PACKETS, OpusPacket, sample_rate)
                 .with_max_time_delay(std::time::Duration::from_millis(80)),
             payload_type,
@@ -75,12 +77,14 @@ impl AudioRtp {
             let Some(sample) = self.samples.pop() else {
                 break;
             };
+            self.recording.audio(sample.packet_timestamp, &sample.data);
             audio_packets.push(sample.data);
         }
     }
 }
 
 pub(crate) struct VideoRtp {
+    pub(super) recording: crate::pipeline::recording::VideoTap,
     // 8b (§6.3): `depacketizer: H264Packet` + `pending: Option<PendingVideoFrame>`
     // deleted — the legacy collector is out of production (test-only oracle).
     next_sequence: Option<u16>,
@@ -152,6 +156,7 @@ impl VideoRtp {
     pub(crate) fn new() -> Self {
         Self {
             // 8b (§6.3): legacy `depacketizer`/`pending` fields deleted.
+            recording: Default::default(),
             next_sequence: None,
             last_frame_timestamp: None,
             source_frame_duration_us: None,
@@ -513,6 +518,10 @@ impl VideoRtp {
         self.last_frame_timestamp = Some(au.timestamp);
 
         let unit = inspect_h264_access_unit(&data);
+        // Capture complete Xbox frames before the device's decode queue.
+        if self.recording.video(au.timestamp, unit.has_idr, unit.resolution, &data) {
+            *keyframe_requested = true;
+        }
         let mut pli_wait_ms = None;
         if let Some(pending_at) = self.pli_idr_pending_at.filter(|_| unit.has_idr) {
             let elapsed_ms = pending_at.elapsed().as_millis() as u64;
@@ -719,6 +728,7 @@ impl VideoRtp {
                 );
             }
             AssemblyOutcome::Damaged(desc) => {
+                self.recording.damaged();
                 // Legacy abandon arm statements (observe_legacy record and
                 // depacketizer reset excepted — see fn doc).
                 self.next_sequence = desc
@@ -744,6 +754,7 @@ impl VideoRtp {
                 }
             }
             AssemblyOutcome::Discarded { .. } => {
+                self.recording.damaged();
                 // Legacy Invalid arm statements; frame_was_damaged untouched.
                 self.next_sequence = None;
                 *keyframe_requested = true;

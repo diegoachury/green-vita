@@ -41,6 +41,7 @@ pub(super) enum StallEvent {
 
 pub(crate) struct StreamingSession {
     pub(crate) paused: bool,
+    pub(crate) recording: crate::pipeline::recording::Recording,
     pub(crate) status: String,
     pub(crate) hint_started_at: Instant,
     pub(in crate::app) pause_selected: usize,
@@ -72,10 +73,12 @@ impl StreamingSession {
         request_60fps: bool,
         quality: crate::api::streaming::VideoQuality,
     ) -> Result<Self> {
+        let recording = crate::pipeline::recording::Recording::default();
         let backend = PlaybackBackend::start_xbox(
             stream,
             request_60fps,
             quality,
+            recording.feed.clone(),
         )?;
         let return_target = match kind {
             StreamKind::Cloud => StreamReturnTarget::Titles(return_selected),
@@ -83,6 +86,7 @@ impl StreamingSession {
         };
         Ok(Self {
             paused: false,
+            recording,
             status: "Starting streaming backend".to_owned(),
             hint_started_at: Instant::now(),
             last_frame_at: Instant::now(),
@@ -254,6 +258,7 @@ impl StreamingSession {
     }
 
     pub(super) async fn stop(self) -> Result<()> {
+        self.recording.stop();
         self.backend.stop().await
     }
 }

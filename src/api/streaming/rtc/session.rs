@@ -38,6 +38,7 @@ const INITIAL_VIDEO_KEYFRAME_INTERVAL: Duration = Duration::from_millis(500);
 
 pub(crate) struct RtcSessionConfig {
     pub quality: crate::api::streaming::VideoQuality,
+    pub recording: crate::pipeline::recording::Feed,
     pub stun_server: &'static str,
     pub route_probe: &'static str,
     pub audio_sample_rate: u32,
@@ -118,6 +119,9 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             );
         }
         video.reset_lag_anchor();
+        video.rtp.recording.feed = config.recording.clone();
+        let mut audio = AudioReceiver::new(config.audio_sample_rate, config.audio_payload_type);
+        audio.rtp.recording = config.recording;
 
         Ok(Self {
             peer,
@@ -125,7 +129,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             backend,
             connection_state: RTCPeerConnectionState::New,
             video,
-            audio: AudioReceiver::new(config.audio_sample_rate, config.audio_payload_type),
+            audio,
             keyframe_gate: crate::pipeline::keyframe::KeyframeGate::new(
                 crate::pipeline::keyframe::HOLDOFF_AT_START.load(Ordering::Relaxed),
             ),

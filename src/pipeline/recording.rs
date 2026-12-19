@@ -1,0 +1,543 @@
+//! One recording port per playback session. No filesystem access on the RTC thread.
+use super::mkv::Mkv;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, BufWriter, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::*},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const DIRECTORY: &str = "ux0:data/xcloud-rust/recordings";
+const QUEUE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PART: u64 = 1024 * 1024 * 1024;
+const IDLE: u8 = 0;
+const ARMED: u8 = 1;
+const WRITING: u8 = 2;
+const SAVING: u8 = 3;
+const SAVED: u8 = 4;
+const FAILED: u8 = 5;
+
+#[derive(Default, Clone, PartialEq, Eq)]
+struct Headers {
+    sps: Vec<u8>,
+    pps: Vec<u8>,
+    size: (u32, u32),
+}
+
+impl Headers {
+    fn ready(&self) -> bool {
+        self.sps.len() >= 4 && !self.pps.is_empty() && self.size.0 > 0 && self.size.1 > 0
+    }
+
+    // The Xbox can send an IDR without repeating its initial parameter sets.
+    fn update(&mut self, mut bytes: &[u8], size: Option<(u32, u32)>) {
+        if let Some(dimensions) = size {
+            self.size = dimensions;
+        }
+        while let Some(pos) = bytes.windows(3).position(|x| x == [0, 0, 1]) {
+            bytes = &bytes[pos + 3..];
+            let Some(&kind) = bytes.first() else { break };
+            match kind & 31 {
+                1..=5 => break,
+                7 | 8 => {
+                    let mut n = bytes
+                        .windows(3)
+                        .position(|x| x == [0, 0, 1])
+                        .unwrap_or(bytes.len());
+                    while n > 0 && bytes[n - 1] == 0 {
+                        n -= 1;
+                    }
+                    if n > 0 && n <= 4096 {
+                        let out = if kind & 31 == 7 {
+                            &mut self.sps
+                        } else {
+                            &mut self.pps
+                        };
+                        out.clear();
+                        out.extend_from_slice(&bytes[..n]);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+enum Track {
+    Video(Option<Headers>),
+    Audio,
+}
+struct Packet {
+    track: Track,
+    ts: u32,
+    at: Instant,
+    bytes: Vec<u8>,
+}
+#[derive(Default)]
+struct Shared {
+    state: AtomicU8,
+    queued: AtomicUsize,
+    request_idr: AtomicBool,
+    tx: Mutex<Option<SyncSender<Packet>>>,
+}
+#[derive(Clone, Default)]
+pub(crate) struct Feed(Arc<Shared>);
+
+impl Feed {
+    fn offer(&self, track: Track, ts: u32, data: &[u8]) {
+        let Ok(mut port) = self.0.tx.try_lock() else {
+            return;
+        };
+        let Some(tx) = port.as_ref() else { return };
+        if !matches!(self.0.state.load(Acquire), ARMED | WRITING) {
+            return;
+        }
+        let size = data.len();
+        if size <= QUEUE_BYTES && self.0.queued.load(Relaxed) <= QUEUE_BYTES - size {
+            self.0.queued.fetch_add(size, Relaxed);
+            if tx
+                .try_send(Packet {
+                    track,
+                    ts,
+                    at: Instant::now(),
+                    bytes: data.to_vec(),
+                })
+                .is_ok()
+            {
+                return;
+            }
+            self.0.queued.fetch_sub(size, Relaxed);
+        }
+        // A partial prediction chain is worse than stopping at the last good packet.
+        self.0.state.store(FAILED, Release);
+        port.take();
+    }
+
+    pub(crate) fn audio(&self, ts: u32, data: &[u8]) {
+        if self.0.state.load(Acquire) == WRITING && !data.is_empty() {
+            self.offer(Track::Audio, ts, data);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct VideoTap {
+    pub(crate) feed: Feed,
+    headers: Headers,
+    broken: bool,
+    requested_at: Option<Instant>,
+}
+
+impl VideoTap {
+    pub(crate) fn damaged(&mut self) {
+        self.broken = true;
+    }
+    // Return true to request one keyframe through the normal PLI gate.
+    pub(crate) fn video(
+        &mut self,
+        ts: u32,
+        key: bool,
+        size: Option<(u32, u32)>,
+        data: &[u8],
+    ) -> bool {
+        if key || size.is_some() || !self.headers.ready() {
+            self.headers.update(data, size);
+        }
+        let state = self.feed.0.state.load(Acquire);
+        if !matches!(state, ARMED | WRITING) {
+            return false;
+        }
+        let request = state == ARMED
+            && (self.feed.0.request_idr.swap(false, AcqRel)
+                || self
+                    .requested_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(2)));
+        if request {
+            self.requested_at = Some(Instant::now());
+        }
+        if key && self.headers.ready() {
+            self.broken = false;
+            self.feed
+                .offer(Track::Video(Some(self.headers.clone())), ts, data);
+            self.feed
+                .0
+                .state
+                .compare_exchange(ARMED, WRITING, AcqRel, Acquire)
+                .ok();
+        } else if state == WRITING && !self.broken && !key {
+            self.feed.offer(Track::Video(None), ts, data);
+        } else {
+            return request;
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Recording {
+    pub(crate) feed: Feed,
+    writer: Option<JoinHandle<()>>,
+}
+impl Recording {
+    pub(crate) fn active(&self) -> bool {
+        matches!(self.feed.0.state.load(Acquire), ARMED | WRITING)
+    }
+    pub(crate) fn badge(&self) -> &'static str {
+        match self.feed.0.state.load(Acquire) {
+            ARMED => "REC ...",
+            WRITING => "REC",
+            SAVING => "SAVE ...",
+            FAILED => "REC !",
+            _ => "",
+        }
+    }
+    pub(crate) fn label(&self) -> &'static str {
+        match self.feed.0.state.load(Acquire) {
+            ARMED | WRITING => "paused-record-stop",
+            SAVING => "paused-record-saving",
+            SAVED => "paused-record-saved",
+            FAILED => "paused-record-error",
+            _ => "paused-record",
+        }
+    }
+    pub(crate) fn toggle(&mut self) {
+        if self.active() {
+            self.stop();
+            return;
+        }
+        if self.writer.as_ref().is_some_and(|w| !w.is_finished()) {
+            return;
+        }
+        self.close();
+        self.start(PathBuf::from(DIRECTORY));
+    }
+    fn start(&mut self, dir: PathBuf) {
+        let shared = self.feed.0.clone();
+        let (tx, rx) = mpsc::sync_channel(96);
+        shared.queued.store(0, Relaxed);
+        shared.request_idr.store(true, Release);
+        *shared.tx.lock().unwrap() = Some(tx);
+        shared.state.store(ARMED, Release);
+        let result = thread::Builder::new()
+            .name("mkv-writer".into())
+            .spawn(move || {
+                let result = write_session(&dir, &shared, rx);
+                if let Err(err) = &result {
+                    eprintln!("Recording stopped: {err}");
+                }
+                let mut tx = shared.tx.lock().unwrap();
+                tx.take();
+                if result.is_err() || shared.state.load(Acquire) == FAILED {
+                    shared.state.store(FAILED, Release);
+                } else {
+                    shared.state.store(SAVED, Release);
+                }
+            });
+        match result {
+            Ok(handle) => self.writer = Some(handle),
+            Err(_) => {
+                self.feed.0.tx.lock().unwrap().take();
+                self.feed.0.state.store(FAILED, Release);
+            }
+        }
+    }
+    pub(crate) fn stop(&self) {
+        let mut tx = self.feed.0.tx.lock().unwrap();
+        if self.active() {
+            self.feed.0.state.store(SAVING, Release);
+        }
+        tx.take();
+    }
+    fn close(&mut self) {
+        self.stop();
+        if let Some(handle) = self.writer.take() {
+            let _ = handle.join();
+        }
+    }
+}
+impl Drop for Recording {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+#[cfg(target_os = "vita")]
+fn check_space() -> io::Result<()> {
+    let (mut total, mut free) = (0u64, 0u64);
+    let rc =
+        unsafe { vitasdk_sys::sceAppMgrGetDevInfo(c"ux0:".as_ptr().cast(), &mut total, &mut free) };
+    if rc < 0 || free < 64 * 1024 * 1024 {
+        return Err(io::Error::other(
+            "ux0: free space unavailable or below reserve",
+        ));
+    }
+    Ok(())
+}
+#[cfg(not(target_os = "vita"))]
+fn check_space() -> io::Result<()> {
+    Ok(())
+}
+
+fn output(dir: &Path) -> io::Result<File> {
+    check_space()?;
+    fs::create_dir_all(dir)?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    for n in 0..100 {
+        let path = dir.join(format!("GreenVita-{stamp}-{n:02}.mkv"));
+        match OpenOptions::new().write(true).create_new(true).open(path) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            other => return other,
+        }
+    }
+    Err(io::Error::other("No free recording name"))
+}
+
+struct Clock {
+    last: u32,
+    ticks: u64,
+    offset: u64,
+    rate: u64,
+}
+impl Clock {
+    fn new(ts: u32, offset: u64, rate: u64) -> Self {
+        Self {
+            last: ts,
+            ticks: 0,
+            offset,
+            rate,
+        }
+    }
+    fn ms(&mut self, ts: u32) -> Option<u64> {
+        let step = ts.wrapping_sub(self.last);
+        if step > i32::MAX as u32 {
+            return None;
+        }
+        self.last = ts;
+        self.ticks += u64::from(step);
+        Some(self.offset + self.ticks * 1000 / self.rate)
+    }
+}
+
+struct Part {
+    mux: Mkv<BufWriter<File>>,
+    headers: Headers,
+    at: Instant,
+    video: Clock,
+    audio: Option<Clock>,
+    size: u64,
+}
+impl Part {
+    fn new(dir: &Path, h: Headers, at: Instant, ts: u32) -> io::Result<Self> {
+        let out = BufWriter::with_capacity(64 * 1024, output(dir)?);
+        Ok(Self {
+            mux: Mkv::new(out, h.size.0, h.size.1, &h.sps, &h.pps)?,
+            headers: h,
+            at,
+            video: Clock::new(ts, 0, 90_000),
+            audio: None,
+            size: 0,
+        })
+    }
+    fn finish(self) -> io::Result<()> {
+        let mut file = self.mux.finish()?;
+        file.flush()?;
+        // Vita newlib does not guarantee fsync support. Close after flushing on Vita.
+        #[cfg(not(target_os = "vita"))]
+        file.get_ref().sync_all()?;
+        Ok(())
+    }
+}
+
+fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Result<()> {
+    check_space()?;
+    let mut part: Option<Part> = None;
+    let mut next_check = Instant::now() + Duration::from_secs(2);
+    while let Ok(p) = rx.recv_timeout(Duration::from_secs(12)) {
+        shared.queued.fetch_sub(p.bytes.len(), Relaxed);
+        if Instant::now() >= next_check {
+            check_space()?;
+            next_check = Instant::now() + Duration::from_secs(2);
+        }
+        if let Track::Video(Some(h)) = &p.track {
+            if part
+                .as_ref()
+                .is_some_and(|f| f.headers != *h || f.size >= MAX_PART)
+            {
+                part.take().unwrap().finish()?;
+            }
+            if part.is_none() {
+                part = Some(Part::new(dir, h.clone(), p.at, p.ts)?);
+            }
+        }
+        let Some(f) = part.as_mut() else { continue };
+        f.size += p.bytes.len() as u64 + 32;
+        if f.size > MAX_PART + 16 * 1024 * 1024 {
+            part.take().unwrap().finish()?;
+            return Err(io::Error::other(
+                "Recording did not receive a split keyframe",
+            ));
+        }
+        match p.track {
+            Track::Video(h) => {
+                if let Some(ms) = f.video.ms(p.ts) {
+                    f.mux.video(ms, h.is_some(), &p.bytes)?;
+                }
+            }
+            Track::Audio => {
+                let clock = f.audio.get_or_insert_with(|| {
+                    Clock::new(
+                        p.ts,
+                        p.at.saturating_duration_since(f.at).as_millis() as u64,
+                        48_000,
+                    )
+                });
+                if let Some(ms) = clock.ms(p.ts) {
+                    f.mux.audio(ms, &p.bytes)?;
+                }
+            }
+        }
+    }
+    let Some(f) = part else {
+        return Err(io::Error::other("Missing IDR or AVC configuration"));
+    };
+    f.finish()?;
+    if matches!(shared.state.load(Acquire), ARMED | WRITING) {
+        return Err(io::Error::other("No media for 12 seconds"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const CONFIG: &[u8] = &[0, 0, 0, 1, 0x67, 66, 0xc0, 31, 0, 0, 1, 0x68, 1];
+    const IDR: &[u8] = &[0, 0, 0, 1, 0x65, 1];
+    const P: &[u8] = &[0, 0, 1, 0x41, 22];
+    fn pair() -> (Recording, VideoTap) {
+        let rec = Recording::default();
+        let mut tap = VideoTap {
+            feed: rec.feed.clone(),
+            ..Default::default()
+        };
+        tap.video(0, false, Some((1280, 720)), CONFIG);
+        (rec, tap)
+    }
+    #[test]
+    fn rollover_and_reordering() {
+        let mut clock = Clock::new(u32::MAX - 899, 5, 90_000);
+        assert_eq!(clock.ms(0), Some(15));
+        assert_eq!(clock.ms(u32::MAX), None);
+        assert_eq!(clock.ms(900), Some(25));
+    }
+    #[test]
+    fn keyframe_and_recovery() {
+        let (rec, mut tap) = pair();
+        let (tx, rx) = mpsc::sync_channel(8);
+        *rec.feed.0.tx.lock().unwrap() = Some(tx);
+        rec.feed.0.state.store(ARMED, Release);
+        assert!(tap.video(0, false, None, P));
+        assert!(!tap.video(1, false, None, P));
+        rec.feed.audio(3, &[1, 2]);
+        assert!(rx.try_recv().is_err());
+        tap.video(2, true, None, IDR);
+        assert_eq!(rx.try_recv().unwrap().ts, 2);
+        tap.damaged();
+        tap.video(3, false, None, P);
+        tap.video(4, true, None, IDR);
+        tap.video(5, false, None, P);
+        assert_eq!(rx.try_recv().unwrap().ts, 4);
+        assert_eq!(rx.try_recv().unwrap().ts, 5);
+        assert_eq!(rec.badge(), "REC");
+    }
+    #[test]
+    fn congestion_stops_recorder() {
+        for size in [1, QUEUE_BYTES + 1] {
+            let (rec, _) = pair();
+            let (tx, _rx) = mpsc::sync_channel(1);
+            *rec.feed.0.tx.lock().unwrap() = Some(tx);
+            rec.feed.0.state.store(WRITING, Release);
+            rec.feed.audio(1, &vec![0; size]);
+            assert_eq!(rec.active(), size == 1);
+            rec.feed.audio(2, &[7]);
+            assert_eq!(rec.badge(), "REC !");
+        }
+    }
+    #[test]
+    fn failure_and_restart_and_split() {
+        let dir = std::env::temp_dir().join(format!(
+            "gv-rec-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let (mut rec, mut tap) = pair();
+        let file = dir.join("file");
+        File::create(&file).unwrap();
+        rec.start(file.clone());
+        tap.video(0, true, None, IDR);
+        rec.close();
+        assert_eq!(rec.label(), "paused-record-error");
+        fs::remove_file(file).unwrap();
+        for n in 1..=2 {
+            rec.start(dir.clone());
+            tap.video(0, true, Some((1280, 720)), IDR);
+            rec.feed.audio(1, &[1, 2, 3]);
+            tap.video(1500, true, Some((960, 544)), IDR);
+            rec.close();
+            assert_eq!(rec.label(), "paused-record-saved");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), n * 2);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn no_partial_file_without_idr() {
+        let (mut rec, mut tap) = pair();
+        rec.start(std::env::temp_dir());
+        tap.video(0, false, None, P);
+        rec.close();
+        assert_eq!(rec.label(), "paused-record-error");
+    }
+    #[test]
+    #[ignore = "synthetic input from tools/recording_smoke.py"]
+    fn synthetic() {
+        let dir = PathBuf::from(std::env::var_os("GV_FIXTURE").unwrap());
+        let bytes = fs::read(dir.join("samples.bin")).unwrap();
+        let mut rec = Recording::default();
+        let mut tap = VideoTap {
+            feed: rec.feed.clone(),
+            ..Default::default()
+        };
+        rec.start(dir);
+        let mut input = &bytes[..];
+        while !input.is_empty() {
+            let ts = u32::from_le_bytes(input[1..5].try_into().unwrap());
+            let n = u32::from_le_bytes(input[5..9].try_into().unwrap()) as usize;
+            let data = &input[9..9 + n];
+            match input[0] {
+                0 => rec.feed.audio(ts, data),
+                v => {
+                    tap.video(ts, v == 2, Some((1280, 720)), data);
+                }
+            }
+            input = &input[9 + n..];
+            // This fixture is fed faster than real time. Let the writer catch up.
+            while rec.feed.0.queued.load(Relaxed) > 0 && rec.active() {
+                thread::sleep(Duration::from_micros(100));
+            }
+        }
+        rec.close();
+        assert_eq!(rec.label(), "paused-record-saved");
+    }
+}
