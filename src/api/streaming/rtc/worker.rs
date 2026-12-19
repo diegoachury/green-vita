@@ -1,6 +1,8 @@
 use super::edges::{Edges, Sent, same_buttons};
 use crate::api::streaming::rtc::peer::FeedbackPeer;
 use crate::api::streaming::rtc::session::{RtcSession, RtcSessionConfig};
+use crate::app::error_classify::classify_error;
+use crate::pipeline::startup::{End, ErrorClass, Stage, Startup};
 use crate::streaming::input::{GamepadFrame, PointerEvent};
 use crate::streaming::video::{DecodedFrame, DirectVideoOutput, HW_OUTPUT_HEIGHT, HW_OUTPUT_WIDTH};
 use anyhow::{Context, Result};
@@ -45,6 +47,8 @@ pub(crate) trait RtcWorkerProvider: Send + 'static {
 
     fn create_peer(&self) -> Result<(FeedbackPeer, Self::Protocol)>;
     fn session_config(&self) -> RtcSessionConfig;
+    /// Start-up summary of this attempt, the same one as in `session_config`.
+    fn startup(&self) -> Startup;
     async fn exchange_sdp(&self, offer: &RTCSessionDescription) -> Result<String>;
 }
 
@@ -82,6 +86,7 @@ pub struct RtcWorker {
     last_stored_gamepad: Mutex<Option<GamepadFrame>>,
     /// Set by the worker thread once it knows the session's options.
     input_edges: Arc<AtomicBool>,
+    startup: Startup,
 }
 
 impl RtcWorker {
@@ -99,6 +104,8 @@ impl RtcWorker {
         let worker_input_edges = Arc::clone(&input_edges);
         let direct_video_output = Arc::new(DirectVideoOutput::new(HW_OUTPUT_WIDTH, HW_OUTPUT_HEIGHT));
         let worker_direct_video_output = Arc::clone(&direct_video_output);
+        let startup = provider.startup();
+        let worker_startup = startup.clone();
 
         std::thread::Builder::new()
             .name("green-vita-rtc".to_owned())
@@ -118,12 +125,16 @@ impl RtcWorker {
                 })) {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
-                        send_important_event(
-                            &events_tx,
-                            RtcWorkerEvent::Error(format!("{error:#}")),
+                        let message = format!("{error:#}");
+                        // Saved before the app hears of it and tears down.
+                        worker_startup.finish_error(
+                            End::WorkerError,
+                            ErrorClass::from_key(classify_error(&message)),
                         );
+                        send_important_event(&events_tx, RtcWorkerEvent::Error(message));
                     }
                     Err(panic) => {
+                        worker_startup.finish_error(End::WorkerPanic, ErrorClass::Other);
                         // Keep the real panic message (investigation: the
                         // generic text hid the actual failure cause).
                         let detail = panic
@@ -153,6 +164,7 @@ impl RtcWorker {
             direct_video_output,
             last_stored_gamepad: Mutex::new(None),
             input_edges,
+            startup,
         })
     }
 
@@ -207,6 +219,8 @@ impl Drop for RtcWorker {
         // Flush the RAM-buffered metrics CSV log to ux0: at session end.
         // This is the ONLY ux0: write path; no filesystem I/O during the session.
         crate::streaming::video::metrics::flush_csv_log();
+        // The worker saves it: it may still be busy negotiating.
+        self.startup.end(End::AppStop);
         send_lossy(&self.commands_tx, RtcWorkerCommand::Stop);
     }
 }
@@ -228,18 +242,25 @@ fn run_worker_thread<P: RtcWorkerProvider>(
         .context("failed to build RTC worker runtime")?;
 
     runtime.block_on(async move {
+        let startup = provider.startup();
+        startup.stage(Stage::Peer);
         let (peer, backend) = provider.create_peer()?;
         let config = provider.session_config();
         let edges_on = config.quality.input_edges;
         input_edges.store(edges_on, Ordering::Relaxed);
+        startup.stage(Stage::Socket);
         let mut session = RtcSession::new(peer, backend, config, direct_video_output).await?;
 
+        startup.stage(Stage::Offer);
         let offer = session.create_offer()?;
+        startup.stage(Stage::Exchange);
         let answer_sdp =
             tokio::time::timeout(SDP_NEGOTIATION_TIMEOUT, provider.exchange_sdp(&offer))
                 .await
                 .context("timed out waiting for RTC SDP answer")??;
+        startup.stage(Stage::Answer);
         session.set_remote_answer(answer_sdp)?;
+        startup.stage(Stage::Running);
         #[cfg(target_os = "vita")]
         prioritize_rtc_thread();
 
@@ -317,6 +338,7 @@ async fn run_session<B: super::session::RtcSessionBackend>(
         if !drain_commands(&mut session, &commands_rx) {
             eprintln!("rtc worker: Stop command or channel closed; closing session (TODO 16a breadcrumb)");
             let _ = session.close();
+            session.startup.finish(End::AppStop);
             return Ok(());
         }
         let mut pulses = gamepad_pulses
@@ -440,10 +462,11 @@ async fn run_session<B: super::session::RtcSessionBackend>(
             send_lossy(&audio_tx, audio_packets);
         }
 
-        if let Some(frame) = session.video.latest_frame.take()
-            && let Ok(mut latest) = latest_frame.lock()
-        {
-            *latest = Some(frame);
+        if let Some(frame) = session.video.latest_frame.take() {
+            session.startup.image();
+            if let Ok(mut latest) = latest_frame.lock() {
+                *latest = Some(frame);
+            }
         }
 
         if session.status != last_status || session.connection_state != last_connection_state {
@@ -473,6 +496,12 @@ async fn run_session<B: super::session::RtcSessionBackend>(
                 "rtc worker: connection state {:?}, exiting pump loop (idle/screensaver stale-stream handling)",
                 session.connection_state
             );
+            // Both states reach the app as `Closed`, and neither says who ended
+            // it: the summary keeps them apart.
+            session.startup.finish(match session.connection_state {
+                RTCPeerConnectionState::Failed => End::PeerFailed,
+                _ => End::PeerClosed,
+            });
             send_important_event(&events_tx, RtcWorkerEvent::Closed);
             return Ok(());
         }
@@ -534,8 +563,14 @@ fn drain_commands<B: super::session::RtcSessionBackend>(
     loop {
         match commands_rx.try_recv() {
             Ok(RtcWorkerCommand::AddRemoteCandidate(candidate)) => {
-                if let Err(error) = session.add_remote_candidate(candidate) {
-                    eprintln!("Failed to add remote ICE candidate: {error:#}");
+                let added = session.add_remote_candidate(candidate);
+                session.startup.remote_added(added.is_ok());
+                if let Err(error) = added {
+                    if session.startup.enabled() {
+                        eprintln!("Failed to add a remote ICE candidate");
+                    } else {
+                        eprintln!("Failed to add remote ICE candidate: {error:#}");
+                    }
                 }
             }
             Ok(RtcWorkerCommand::SendPointerEvent(event)) => {
@@ -572,6 +607,27 @@ fn send_important_event(sender: &SyncSender<RtcWorkerEvent>, mut event: RtcWorke
     eprintln!("rtc worker: events channel still full after 2s; dropping terminal event");
 }
 
+/// An app handle without a worker thread: the test sends the events.
+#[cfg(test)]
+pub(super) fn detached_for_test(startup: Startup) -> (RtcWorker, SyncSender<RtcWorkerEvent>) {
+    let (commands_tx, _) = sync_channel(1);
+    let (events_tx, events_rx) = sync_channel(8);
+    let (_, audio_rx) = sync_channel(1);
+    let handle = RtcWorker {
+        commands_tx,
+        events_rx,
+        audio_rx,
+        latest_frame: Default::default(),
+        latest_gamepad: Default::default(),
+        gamepad_pulses: Default::default(),
+        direct_video_output: Arc::new(DirectVideoOutput::new(960, 544)),
+        last_stored_gamepad: Mutex::new(None),
+        input_edges: Default::default(),
+        startup,
+    };
+    (handle, events_tx)
+}
+
 /// Runs the session loop here while `play` uses the app's handle in another
 /// thread; dropping the handle stops the loop.
 #[cfg(test)]
@@ -593,6 +649,7 @@ pub(super) fn run_for_test<B: super::session::RtcSessionBackend>(
         direct_video_output: Arc::new(DirectVideoOutput::new(960, 544)),
         last_stored_gamepad: Mutex::new(None),
         input_edges: Arc::new(AtomicBool::new(input_edges)),
+        startup: session.startup.clone(),
     };
     let (frame, gamepad, pulses) = (
         Arc::clone(&handle.latest_frame),

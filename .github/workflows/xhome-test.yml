@@ -41,6 +41,8 @@ jobs:
             rustc --edition=2024 --test "$test.rs" -o /tmp/lab-test
             /tmp/lab-test --test-threads=1
           done
+          XHOME_LAB=1 rustc --edition=2024 --test tools/rtc_host_test.rs -o /tmp/lab-startup
+          /tmp/lab-startup startup_ --test-threads=1
           rustc --edition=2024 --test src/streaming/input.rs -o /tmp/input
           /tmp/input
           for module in arrivals downlink_lab xhome dashboard recovery; do

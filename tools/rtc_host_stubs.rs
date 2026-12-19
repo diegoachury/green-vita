@@ -27,6 +27,34 @@ impl<E: std::error::Error> From<E> for Error {
         Self(e.to_string())
     }
 }
+impl Error {
+    pub fn msg(text: impl fmt::Display) -> Self {
+        Self(text.to_string())
+    }
+    /// Only a timeout keeps its type here, recognized by tokio's text.
+    pub fn is<E: 'static>(&self) -> bool {
+        use std::any::TypeId;
+        TypeId::of::<E>() == TypeId::of::<time::error::Elapsed>() && self.0.contains("deadline has elapsed")
+    }
+    /// One cause, itself, which also plays `reqwest::Error`.
+    pub fn chain(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self)
+    }
+    pub fn downcast_ref<E: 'static>(&self) -> Option<&E> {
+        (self as &dyn Any).downcast_ref()
+    }
+    pub fn is_connect(&self) -> bool {
+        self.0.contains("error connecting")
+    }
+}
+#[macro_export]
+macro_rules! anyhow {
+    ($($arg:tt)*) => { $crate::Error::msg(format!($($arg)*)) };
+}
+#[macro_export]
+macro_rules! bail {
+    ($($arg:tt)*) => { return Err($crate::Error::msg(format!($($arg)*))) };
+}
 pub trait Context<T> {
     fn context<C: fmt::Display>(self, c: C) -> Result<T>;
     fn with_context<C: fmt::Display>(self, c: impl FnOnce() -> C) -> Result<T>;
@@ -119,12 +147,58 @@ pub mod sync {
         pub async fn notified(&self) {}
     }
 }
+/// Polled by `is_finished`, so a test decides when a job is done.
+pub mod task {
+    use std::{cell::RefCell, pin::Pin, task::*};
+    enum Job<T> {
+        Running(Pin<Box<dyn Future<Output = T>>>),
+        Done(Option<T>),
+    }
+    pub struct JoinHandle<T>(RefCell<Job<T>>);
+    impl<T> JoinHandle<T> {
+        pub fn is_finished(&self) -> bool {
+            let mut job = self.0.borrow_mut();
+            if let Job::Running(future) = &mut *job {
+                match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                    Poll::Ready(value) => *job = Job::Done(Some(value)),
+                    Poll::Pending => return false,
+                }
+            }
+            true
+        }
+        pub fn abort(&self) {}
+    }
+    impl<T> Unpin for JoinHandle<T> {}
+    impl<T> Future for JoinHandle<T> {
+        type Output = Result<T, std::io::Error>;
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+            if !self.is_finished() {
+                return Poll::Pending;
+            }
+            let Job::Done(value) = &mut *self.0.borrow_mut() else { unreachable!() };
+            Poll::Ready(Ok(value.take().unwrap()))
+        }
+    }
+    pub fn spawn<T>(future: impl Future<Output = T> + 'static) -> JoinHandle<T> {
+        JoinHandle(RefCell::new(Job::Running(Box::pin(future))))
+    }
+}
+pub use task::spawn;
 pub mod time {
+    pub mod error {
+        #[derive(Debug)]
+        pub struct Elapsed;
+        impl std::fmt::Display for Elapsed {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("deadline has elapsed")
+            }
+        }
+    }
     pub async fn sleep(_: std::time::Duration) {}
     pub async fn timeout<T>(
         _: std::time::Duration,
         f: impl Future<Output = T>,
-    ) -> std::result::Result<T, std::io::Error> {
+    ) -> std::result::Result<T, error::Elapsed> {
         Ok(f.await)
     }
 }
@@ -584,14 +658,20 @@ pub mod peer_connection {
         #[derive(Default, Clone)]
         pub struct RTCIceCandidateInit {
             pub candidate: String,
+            pub sdp_mid: Option<String>,
+            pub sdp_mline_index: Option<u16>,
+            pub username_fragment: Option<String>,
+            pub url: Option<String>,
         }
     }
     pub mod sdp {
-        #[derive(Clone)]
-        pub struct RTCSessionDescription;
+        #[derive(Clone, Default)]
+        pub struct RTCSessionDescription {
+            pub sdp: String,
+        }
         impl RTCSessionDescription {
-            pub fn answer(_: String) -> Result<Self, std::io::Error> {
-                Ok(Self)
+            pub fn answer(sdp: String) -> Result<Self, std::io::Error> {
+                Ok(Self { sdp })
             }
         }
     }
@@ -609,10 +689,10 @@ pub mod peer_connection {
     pub mod event {
         use super::{state::RTCPeerConnectionState, transport::RTCIceCandidateInit};
         use crate::stubs::{data_channel::RTCDataChannelId, media_stream::MediaStreamTrackId};
-        pub struct Candidate;
+        pub struct Candidate(pub String);
         impl Candidate {
             pub fn to_json(&self) -> Result<RTCIceCandidateInit, ()> {
-                Ok(RTCIceCandidateInit::default())
+                Ok(RTCIceCandidateInit { candidate: self.0.clone(), ..Default::default() })
             }
         }
         pub struct IceEvent {
@@ -670,6 +750,7 @@ pub struct Peer {
     pub plis: Vec<Instant>,
     pub refuse_pli: bool,
     pub nacked: Vec<u16>,
+    pub offer: String,
 }
 pub const VIDEO_SSRC: u32 = 7;
 pub const VIDEO_TRACK: &str = "video";
@@ -711,11 +792,11 @@ impl Peer {
         self.deadline = None;
         Ok(())
     }
-    pub fn rtp_receiver(&mut self, _: u32) -> Option<Receiver<'_>> {
-        Some(Receiver(self))
+    pub fn rtp_receiver(&mut self, id: u32) -> Option<Receiver<'_>> {
+        Some(Receiver(self, id))
     }
     pub fn create_offer(&mut self, _: Option<()>) -> Result<RTCSessionDescription> {
-        Ok(RTCSessionDescription)
+        Ok(RTCSessionDescription { sdp: self.offer.clone() })
     }
     pub fn set_local_description(&mut self, _: RTCSessionDescription) -> Result<()> {
         Ok(())
@@ -733,16 +814,17 @@ impl Peer {
         Stats
     }
 }
-pub struct Receiver<'a>(&'a mut Peer);
-pub struct Track;
+pub struct Receiver<'a>(&'a mut Peer, u32);
+pub struct Track(u32);
+pub const AUDIO_RECEIVER: u32 = 2;
 impl Track {
     pub fn kind(&self) -> RtpCodecKind {
-        RtpCodecKind::Video
+        if self.0 == AUDIO_RECEIVER { RtpCodecKind::Audio } else { RtpCodecKind::Video }
     }
 }
 impl Receiver<'_> {
     pub fn track(&self) -> Track {
-        Track
+        Track(self.1)
     }
     pub fn write_rtcp(&mut self, packets: Vec<Box<dyn RtcpPacket>>) -> Result<()> {
         use payload_feedbacks::picture_loss_indication::PictureLossIndication;

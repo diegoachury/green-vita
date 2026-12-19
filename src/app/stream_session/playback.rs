@@ -11,8 +11,9 @@ impl App {
 
         let (closed, error) = streaming.drain_backend_events();
         if let Some(error) = error {
-            self.stop_stream_with_error("error-webrtc-session", error.to_string())
-                .await;
+            let (reason, details) =
+                streaming.error_screen().unwrap_or(("error-webrtc-session", error));
+            self.stop_stream_with_error(reason, details).await;
             return Ok(());
         }
         if closed {
@@ -20,11 +21,13 @@ impl App {
             // must see WHY the stream ended — a silent bounce back to the
             // list reads as a crash. Same teardown as an error, friendlier
             // message; raw detail stays in `details`.
-            self.stop_stream_with_error(
+            // `closed` also covers a failed peer. An xHome Lab session that never
+            // showed a picture says so instead of blaming the console.
+            let (reason, details) = streaming.closed_screen().unwrap_or((
                 "error-stream-ended-by-console",
                 "connection closed by the console".to_owned(),
-            )
-            .await;
+            ));
+            self.stop_stream_with_error(reason, details).await;
             return Ok(());
         }
 

@@ -1,5 +1,6 @@
 use super::{ice, service::Batch};
 use crate::api::streaming::rtc::peer::FeedbackPeer as RTCPeerConnection;
+use crate::pipeline::startup::{Direction, Discovery, Startup};
 use crate::streaming::video::metrics::METRICS;
 use anyhow::{Context, Result};
 use bytes::BytesMut;
@@ -48,6 +49,18 @@ pub(crate) struct RtcTransport {
     /// Every datagram captured before this instant has been read: the arrival of
     /// the last one, or the moment the channel was found empty.
     pub(super) seen: Instant,
+    /// xHome Lab: start-up summary of this attempt. Does nothing elsewhere.
+    pub(super) startup: Startup,
+}
+
+/// How the STUN query went, without its address or its error text.
+pub(super) fn discovery(found: &Result<Option<SocketAddr>>) -> Discovery {
+    match found {
+        Ok(Some(_)) => Discovery::Usable,
+        Ok(None) => Discovery::Unusable,
+        Err(error) if error.is::<tokio::time::error::Elapsed>() => Discovery::Silent,
+        Err(_) => Discovery::Error,
+    }
 }
 
 impl Drop for RtcTransport {
@@ -65,6 +78,7 @@ impl RtcTransport {
         stun_server: &str,
         route_probe: &str,
         lab_kbps: u32,
+        startup: &Startup,
     ) -> Result<Self> {
         let std_socket = StdUdpSocket::bind("0.0.0.0:0")
             .context("failed to bind UDP socket for WebRTC transport")?;
@@ -201,12 +215,22 @@ impl RtcTransport {
             .context("failed to clone UDP socket for receive thread")?;
         let socket = UdpSocket::from_std(std_socket)
             .context("failed to register UDP socket with the async runtime")?;
-        match ice::discover_server_reflexive_candidate(&socket, local_addr, stun_server).await {
+        let asked = Instant::now();
+        let found =
+            ice::discover_server_reflexive_candidate(&socket, local_addr, stun_server).await;
+        startup.discovery(discovery(&found), asked);
+        match found {
             Ok(Some(public_addr)) => {
                 if let Err(error) =
                     ice::add_srflx_candidate(peer, public_addr, local_addr, stun_server)
                 {
-                    eprintln!("Failed to add server-reflexive ICE candidate: {error:#}");
+                    if startup.enabled() {
+                        eprintln!("Failed to add server-reflexive ICE candidate");
+                    } else {
+                        eprintln!("Failed to add server-reflexive ICE candidate: {error:#}");
+                    }
+                } else {
+                    startup.discovery_added();
                 }
             }
             Ok(None) => eprintln!("STUN request produced no usable response"),
@@ -369,6 +393,7 @@ impl RtcTransport {
             arrivals: Default::default(),
             stats,
             seen: Instant::now(),
+            startup: startup.clone(),
         })
     }
 
@@ -397,15 +422,18 @@ impl RtcTransport {
             // A PLI (PSFB, PT=206, FMT=1) leaves as a packet of its own; SRTCP
             // keeps this header in the clear.
             let pli = bytes.len() >= 2 && bytes[1] == 206 && bytes[0] & 0x1F == 1;
-            if let Err(error) = self
+            let sent = self
                 .socket
                 .send_to(&outgoing.message, outgoing.transport.peer_addr)
-                .await
-            {
-                eprintln!(
-                    "Failed to send WebRTC UDP packet to {}: {error}",
-                    outgoing.transport.peer_addr
-                );
+                .await;
+            self.startup.datagram(Direction::Sent, &bytes[..], sent.is_ok(), None);
+            if let Err(error) = sent {
+                if !self.startup.enabled() {
+                    eprintln!(
+                        "Failed to send WebRTC UDP packet to {}: {error}",
+                        outgoing.transport.peer_addr
+                    );
+                }
                 if feedback {
                     self.stats.feedback_errors.fetch_add(1, Ordering::Relaxed);
                 }
@@ -429,6 +457,7 @@ impl RtcTransport {
                 Ok(datagram) => {
                     self.seen = self.seen.max(datagram.at);
                     self.arrivals.offer(&datagram.data, datagram.at_us);
+                    self.startup.datagram(Direction::Received, &datagram.data, true, Some(datagram.at));
                     let handle_started = Instant::now();
                     if let Err(error) = peer.handle_read(TaggedBytesMut {
                         now: datagram.at,
@@ -440,10 +469,14 @@ impl RtcTransport {
                         },
                         message: datagram.data,
                     }) {
-                        eprintln!(
-                            "Failed to handle WebRTC UDP packet from {}: {error}",
-                            datagram.peer_addr
-                        );
+                        if self.startup.enabled() {
+                            eprintln!("Failed to handle a WebRTC UDP packet");
+                        } else {
+                            eprintln!(
+                                "Failed to handle WebRTC UDP packet from {}: {error}",
+                                datagram.peer_addr
+                            );
+                        }
                     }
                     // Perf-plan stage 0 probe: RTC-thread CPU spent in the
                     // WebRTC read path (SRTP decrypt, RTP demux) per second.
@@ -495,6 +528,7 @@ impl RtcTransport {
             arrivals: Default::default(),
             stats: Default::default(),
             seen: Instant::now(),
+            startup: Default::default(),
         };
         let send = move |data: &[u8], at: Instant| {
             let at_us = at.saturating_duration_since(epoch).as_micros() as u64;

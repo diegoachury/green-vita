@@ -2,7 +2,9 @@ use crate::Stream;
 use crate::api::streaming::PlaybackBackendEvent;
 use crate::api::streaming::rtc::worker::{RtcWorker, RtcWorkerEvent};
 use crate::api_xbox::streaming::rtc::worker;
+use crate::app::error_classify::classify_error;
 use crate::jobs::{PollJob, poll_job};
+use crate::pipeline::startup::{End, ErrorClass, Poll, Post, Source, Startup};
 use crate::streaming::input::{GamepadFrame, PointerEvent};
 use crate::streaming::video::{DecodedFrame, DirectVideoOutput};
 use anyhow::Result;
@@ -31,6 +33,9 @@ pub(crate) struct XboxStreamingBackend {
     ice_poll_job: Option<JoinHandle<Result<Option<Vec<RTCIceCandidateInit>>>>>,
     keepalive_next_at: Instant,
     keepalive_job: Option<JoinHandle<Result<serde_json::Value>>>,
+    /// xHome Lab: start-up summary of this attempt. When it is on, what this
+    /// file logs or shows is closed text: no names, addresses or raw errors.
+    startup: Startup,
 }
 
 impl XboxStreamingBackend {
@@ -41,12 +46,15 @@ impl XboxStreamingBackend {
         recording: crate::pipeline::recording::Feed,
     ) -> Result<Self> {
         // Re-publication after a failed POST is limited to home-console sessions.
-        let local_ice = IceRepost::new(ice_repost::is_xhome_session_path(&stream.session_path()));
+        let home = ice_repost::is_xhome_session_path(&stream.session_path());
+        let local_ice = IceRepost::new(home);
+        let startup = Startup::new(home, option_env!("XHOME_LAB") == Some("1"));
         let worker = worker::spawn(
             stream.clone(),
             request_60fps,
             quality,
             recording,
+            startup.clone(),
         )?;
         Ok(Self {
             stream,
@@ -58,7 +66,23 @@ impl XboxStreamingBackend {
             ice_poll_job: None,
             keepalive_next_at: Instant::now(),
             keepalive_job: None,
+            startup,
         })
+    }
+
+    /// Neutral message for a peer that ended before the first picture.
+    pub(crate) fn closed_screen(&self) -> Option<(&'static str, String)> {
+        self.startup.closed_screen()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn startup_for_test(&self) -> Startup {
+        self.startup.clone()
+    }
+
+    /// Neutral message for a worker error.
+    pub(crate) fn error_screen(&self) -> Option<(&'static str, String)> {
+        self.startup.error_screen()
     }
 
     pub(crate) fn try_recv_event(&mut self) -> Option<PlaybackBackendEvent> {
@@ -79,6 +103,8 @@ impl XboxStreamingBackend {
                     // only surfaces a generic "stream session entered an error
                     // state"), appended so repeated attempts are all kept.
                     use std::io::Write as _;
+                    // The raw text may quote the service's answer.
+                    let message = self.startup.error_line().unwrap_or(message);
                     eprintln!("RTC worker error: {message}");
                     if let Ok(mut file) = std::fs::OpenOptions::new()
                         .create(true)
@@ -124,6 +150,9 @@ impl XboxStreamingBackend {
     }
 
     pub(crate) fn description(&self) -> String {
+        if self.startup.enabled() {
+            return "xHome Lab session".to_owned();
+        }
         format!("xCloud session {}", self.stream.session_id)
     }
 
@@ -135,21 +164,30 @@ impl XboxStreamingBackend {
         // awaited network call in teardown (bounded 10 s by REQUEST_TIMEOUT);
         // this pair proves it when reading a hang repro log.
         let started = std::time::Instant::now();
-        eprintln!("stream teardown: DELETE session {session_id}...");
+        let private = self.startup.enabled();
+        if private {
+            eprintln!("stream teardown: DELETE session...");
+        } else {
+            eprintln!("stream teardown: DELETE session {session_id}...");
+        }
         let response = match self.stream.stop().await {
             Ok(response) => response,
             Err(error) => {
-                eprintln!(
-                    "stream teardown: session DELETE failed after {} ms: {error:#}",
-                    started.elapsed().as_millis()
-                );
+                let elapsed = started.elapsed().as_millis();
+                if private {
+                    eprintln!("stream teardown: session DELETE failed after {elapsed} ms");
+                    anyhow::bail!("session DELETE failed");
+                }
+                eprintln!("stream teardown: session DELETE failed after {elapsed} ms: {error:#}");
                 return Err(error);
             }
         };
-        eprintln!(
-            "stream teardown: session DELETE ok in {} ms: {response}",
-            started.elapsed().as_millis()
-        );
+        let elapsed = started.elapsed().as_millis();
+        if private {
+            eprintln!("stream teardown: session DELETE ok in {elapsed} ms");
+        } else {
+            eprintln!("stream teardown: session DELETE ok in {elapsed} ms: {response}");
+        }
         Ok(())
     }
 
@@ -160,16 +198,26 @@ impl XboxStreamingBackend {
                     self.ice_post_job = Some(job);
                     return;
                 }
-                PollJob::Done(Ok(())) => self.local_ice.on_success(),
+                PollJob::Done(Ok(())) => {
+                    self.startup.post_settled(Post::Ok);
+                    self.local_ice.on_success();
+                }
                 PollJob::Done(Err(error)) => {
                     let failure = classify_post_failure(&error);
-                    match self.local_ice.on_failure(failure, Instant::now()) {
+                    let verdict = self.local_ice.on_failure(failure, Instant::now());
+                    let class = error_class(&error);
+                    self.startup.post_settled(match verdict {
+                        Verdict::Requeued { .. } => Post::Retry(class),
+                        Verdict::Dropped { .. } => Post::Dropped(class),
+                    });
+                    let error = self.loggable(&error);
+                    match verdict {
                         Verdict::Requeued { attempt, delay } => eprintln!(
-                            "Local ICE candidates never left the device; retry {attempt} in {} ms: {error:#}",
+                            "Local ICE candidates never left the device; retry {attempt} in {} ms: {error}",
                             delay.as_millis()
                         ),
                         Verdict::Dropped { count, reason } => eprintln!(
-                            "Failed to post local ICE candidates ({count} released, {reason:?}): {error:#}"
+                            "Failed to post local ICE candidates ({count} released, {reason:?}): {error}"
                         ),
                     }
                 }
@@ -182,6 +230,7 @@ impl XboxStreamingBackend {
         };
         let candidates: Vec<RTCIceCandidateInit> = batch.iter().map(copy_candidate).collect();
         let count = candidates.len();
+        self.startup.post_started(count);
         let stream = self.stream.clone();
         self.ice_post_job = Some(tokio::spawn(async move {
             stream.post_ice_candidates(candidates).await?;
@@ -203,8 +252,14 @@ impl XboxStreamingBackend {
             match poll_job(job).await {
                 PollJob::Pending(job) => self.ice_poll_job = Some(job),
                 PollJob::Done(result) => {
+                    self.startup.poll_settled(match &result {
+                        Ok(Some(candidates)) if !candidates.is_empty() => Poll::Candidates,
+                        Ok(_) => Poll::Empty,
+                        Err(error) => Poll::Failed(error_class(error)),
+                    });
                     let response = result.unwrap_or_else(|error| {
-                        eprintln!("Failed to poll remote ICE candidates: {error:#}");
+                        let error = self.loggable(&error);
+                        eprintln!("Failed to poll remote ICE candidates: {error}");
                         None
                     });
                     for candidate in response.into_iter().flatten() {
@@ -215,7 +270,10 @@ impl XboxStreamingBackend {
                             candidate.sdp_mline_index.unwrap_or(0)
                         );
                         if self.remote_ice_candidates.insert(key) {
-                            eprintln!("Remote ICE candidate: {}", candidate.candidate);
+                            self.startup.candidate(Source::Polled, &candidate.candidate);
+                            if !self.startup.enabled() {
+                                eprintln!("Remote ICE candidate: {}", candidate.candidate);
+                            }
                             self.worker.add_remote_candidate(candidate);
                         }
                     }
@@ -229,9 +287,20 @@ impl XboxStreamingBackend {
 
         let stream = self.stream.clone();
         self.ice_next_poll_at = Instant::now() + Duration::from_secs(1);
-        self.ice_poll_job = Some(tokio::spawn(
-            async move { stream.poll_ice_candidates().await },
-        ));
+        let startup = self.startup.clone();
+        self.startup.poll_started();
+        self.ice_poll_job = Some(tokio::spawn(async move {
+            stream.poll_ice_candidates(&startup).await
+        }));
+    }
+
+    /// The error as logs may show it.
+    fn loggable(&self, error: &anyhow::Error) -> String {
+        if self.startup.enabled() {
+            "details withheld".to_owned()
+        } else {
+            format!("{error:#}")
+        }
     }
 
     async fn keep_alive(&mut self) -> Option<String> {
@@ -245,11 +314,13 @@ impl XboxStreamingBackend {
                     if let Some(code) = response.get("code").and_then(serde_json::Value::as_str)
                         && matches!(code, "SessionNotActive" | "SessionNotFound")
                     {
+                        self.startup.end(End::ServiceInactive);
                         return Some(code.to_owned());
                     }
                 }
                 PollJob::Done(Err(error)) => {
-                    eprintln!("Failed to send xCloud keepalive: {error:#}");
+                    let error = self.loggable(&error);
+                    eprintln!("Failed to send xCloud keepalive: {error}");
                 }
             }
         }
@@ -269,6 +340,10 @@ impl Drop for XboxStreamingBackend {
     fn drop(&mut self) {
         self.cancel_ice_post();
     }
+}
+
+fn error_class(error: &anyhow::Error) -> ErrorClass {
+    ErrorClass::from_key(classify_error(&format!("{error:#}")))
 }
 
 /// Only a failure to establish the connection (DNS, TCP or TLS) proves that

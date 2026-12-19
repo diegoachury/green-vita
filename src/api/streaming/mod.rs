@@ -81,6 +81,19 @@ impl PlaybackBackend {
         }
     }
 
+    /// Reason key and details that replace the usual ones (xHome Lab only).
+    pub(crate) fn closed_screen(&self) -> Option<(&'static str, String)> {
+        match self {
+            Self::Xbox(backend) => backend.closed_screen(),
+        }
+    }
+
+    pub(crate) fn error_screen(&self) -> Option<(&'static str, String)> {
+        match self {
+            Self::Xbox(backend) => backend.error_screen(),
+        }
+    }
+
     pub(crate) async fn maintain(&mut self) -> Option<String> {
         match self {
             Self::Xbox(backend) => backend.maintain().await,

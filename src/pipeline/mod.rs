@@ -25,4 +25,5 @@ pub(crate) mod media_clock;
 pub mod mkv;
 pub mod recording;
 pub(crate) mod recovery;
+pub(crate) mod startup;
 pub mod telemetry;

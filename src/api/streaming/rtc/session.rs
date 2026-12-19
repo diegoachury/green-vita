@@ -12,6 +12,7 @@ use rtc::peer_connection::transport::RTCIceCandidateInit;
 use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 use rtc::sansio::Protocol;
 use crate::pipeline::recovery::{idr_wait::{Answer, Retry}, repair::Origin};
+use crate::pipeline::startup::{Media, PeerState, Source, Startup};
 use crate::streaming::video::metrics::METRICS;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -49,6 +50,7 @@ pub(crate) struct RtcSessionConfig {
     pub audio_sample_rate: u32,
     pub audio_payload_type: u8,
     pub decoder: DecoderConfig,
+    pub startup: Startup,
 }
 
 /// Provider-specific hooks invoked by the reusable RTC session.
@@ -97,6 +99,8 @@ pub(crate) struct RtcSession<B: RtcSessionBackend> {
     initial_video_watchdog_started_at: Option<Instant>,
     last_initial_video_keyframe_request: Option<Instant>,
     pub status: String,
+    /// xHome Lab: start-up summary of this attempt. Does nothing elsewhere.
+    pub(crate) startup: Startup,
 }
 
 impl<B: RtcSessionBackend> RtcSession<B> {
@@ -107,14 +111,14 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         direct_output: Arc<DirectVideoOutput>,
     ) -> Result<Self> {
         let transport =
-            RtcTransport::bind(&mut peer, config.stun_server, config.route_probe, config.quality.lab_kbps).await?;
+            RtcTransport::bind(&mut peer, config.stun_server, config.route_probe, config.quality.lab_kbps, &config.startup).await?;
         Self::with_transport(peer, transport, backend, config, direct_output)
     }
 
     /// Everything but the socket.
     pub(super) fn with_transport(
         peer: RTCPeerConnection,
-        transport: RtcTransport,
+        mut transport: RtcTransport,
         backend: B,
         config: RtcSessionConfig,
         direct_output: Arc<DirectVideoOutput>,
@@ -147,6 +151,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         video.rtp.recording.feed = config.recording.clone();
         let mut audio = AudioReceiver::new(config.audio_sample_rate, config.audio_payload_type);
         audio.rtp.recording = config.recording;
+        transport.startup = config.startup.clone();
 
         Ok(Self {
             peer,
@@ -166,6 +171,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             initial_video_watchdog_started_at: None,
             last_initial_video_keyframe_request: None,
             status: "Negotiating WebRTC connection".to_owned(),
+            startup: config.startup,
         })
     }
 
@@ -177,11 +183,14 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         self.peer
             .set_local_description(offer.clone())
             .context("failed to set local rtc description")?;
+        self.startup.sdp(Source::OfferSdp, &offer.sdp);
         Ok(offer)
     }
 
     pub fn set_remote_answer(&mut self, sdp: impl Into<String>) -> Result<()> {
-        let answer = RTCSessionDescription::answer(sdp.into());
+        let sdp = sdp.into();
+        self.startup.sdp(Source::AnswerSdp, &sdp);
+        let answer = RTCSessionDescription::answer(sdp);
         self.peer
             .set_remote_description(answer?)
             .context("failed to set remote rtc answer")
@@ -314,18 +323,24 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             match event {
                 RTCPeerConnectionEvent::OnConnectionStateChangeEvent(state) => {
                     self.connection_state = state;
+                    self.startup.peer(PeerState::from_name(&format!("{state:?}")));
                     self.status = format!("WebRTC connection: {state:?}");
                 }
                 RTCPeerConnectionEvent::OnIceCandidateEvent(ice_event) => {
                     if let Ok(candidate) = ice_event.candidate.to_json() {
+                        self.startup.candidate(Source::Gathered, &candidate.candidate);
                         gathered_candidates.push(candidate);
                     }
                 }
                 RTCPeerConnectionEvent::OnIceCandidateErrorEvent(error) => {
-                    eprintln!(
-                        "ICE candidate error from {} ({}:{}): {} {}",
-                        error.url, error.address, error.port, error.error_code, error.error_text
-                    );
+                    if self.startup.enabled() {
+                        eprintln!("ICE candidate error");
+                    } else {
+                        eprintln!(
+                            "ICE candidate error from {} ({}:{}): {} {}",
+                            error.url, error.address, error.port, error.error_code, error.error_text
+                        );
+                    }
                 }
                 RTCPeerConnectionEvent::OnTrack(RTCTrackEvent::OnOpen(init)) => {
                     let track_kind = self
@@ -359,12 +374,14 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             match message {
                 RTCMessage::RtpPacket(track_id, packet) => {
                     if self.video.handles(&track_id) {
+                        self.startup.rtp(Media::Video);
                         let h = &packet.header;
                         let stamp = self.transport.arrivals.take(
                             h.payload_type, h.ssrc, h.sequence_number, h.timestamp,
                         );
                         self.video.receive(&mut self.peer, packet, &mut keyframe_requested, stamp);
                     } else if self.audio.handles(&track_id) {
+                        self.startup.rtp(Media::Audio);
                         self.audio.receive(packet);
                     }
                 }

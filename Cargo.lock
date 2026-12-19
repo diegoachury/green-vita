@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "greenvita-51"
-version = "0.5.47-auto.11"
+version = "0.5.47-auto.12"
 dependencies = [
  "ab_glyph",
  "anyhow",

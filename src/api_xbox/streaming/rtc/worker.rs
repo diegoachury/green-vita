@@ -3,6 +3,7 @@ use crate::api::streaming::rtc::session::RtcSessionConfig;
 use crate::api::streaming::rtc::worker::{RtcWorker, RtcWorkerProvider};
 use crate::api_xbox::streaming::rtc::protocol::XboxRtcProtocol;
 use crate::api_xbox::streaming::rtc::{AUDIO_PAYLOAD_TYPE, ROUTE_PROBE, STUN_SERVER, peer, sdp};
+use crate::pipeline::startup::Startup;
 use crate::streaming::audio::AUDIO_SAMPLE_RATE;
 use crate::streaming::video::{
     DEFAULT_VIDEO_FPS, DecoderConfig, HW_OUTPUT_HEIGHT, HW_OUTPUT_WIDTH, STREAM_HEIGHT,
@@ -18,6 +19,7 @@ struct XboxRtcWorkerProvider {
     video_fps: u32,
     quality: crate::api::streaming::VideoQuality,
     recording: crate::pipeline::recording::Feed,
+    startup: Startup,
 }
 
 impl RtcWorkerProvider for XboxRtcWorkerProvider {
@@ -41,7 +43,12 @@ impl RtcWorkerProvider for XboxRtcWorkerProvider {
                 output_width: HW_OUTPUT_WIDTH,
                 output_height: HW_OUTPUT_HEIGHT,
             },
+            startup: self.startup.clone(),
         }
+    }
+
+    fn startup(&self) -> Startup {
+        self.startup.clone()
     }
 
     async fn exchange_sdp(&self, offer: &RTCSessionDescription) -> Result<String> {
@@ -97,6 +104,7 @@ pub(crate) fn spawn(
     request_60fps: bool,
     quality: crate::api::streaming::VideoQuality,
     recording: crate::pipeline::recording::Feed,
+    startup: Startup,
 ) -> Result<RtcWorker> {
     let video_fps = if request_60fps {
         UNLOCKED_VIDEO_FPS
@@ -108,5 +116,6 @@ pub(crate) fn spawn(
         video_fps,
         quality,
         recording,
+        startup,
     })
 }

@@ -1,5 +1,6 @@
 use crate::api_xbox::api::ApiClient;
 use crate::api_xbox::auth::{EndpointCredentials, MsalAuth};
+use crate::pipeline::startup::{RemoteResponse, Startup};
 use anyhow::{Context, Result};
 use reqwest::Method;
 use rtc::peer_connection::transport::RTCIceCandidateInit;
@@ -214,7 +215,10 @@ impl Stream {
         Ok(())
     }
 
-    pub async fn poll_ice_candidates(&self) -> Result<Option<Vec<RTCIceCandidateInit>>> {
+    pub(crate) async fn poll_ice_candidates(
+        &self,
+        startup: &Startup,
+    ) -> Result<Option<Vec<RTCIceCandidateInit>>> {
         let value: Value = self
             .api_client
             .request_json(
@@ -228,10 +232,10 @@ impl Stream {
             return Ok(None);
         }
         check_exchange_error(&value)?;
-        Ok(Some(extract_remote_candidates(
-            &value,
-            self.console_lan_ip,
-        )))
+        let mut seen = RemoteResponse::default();
+        let candidates = extract_remote_candidates(&value, self.console_lan_ip, &mut seen);
+        startup.remote_response(seen);
+        Ok(Some(candidates))
     }
 
     pub async fn send_keepalive(&self) -> Result<Value> {
@@ -316,6 +320,7 @@ fn serialize_local_candidate(candidate: &RTCIceCandidateInit) -> String {
 fn extract_remote_candidates(
     response: &Value,
     lan_override: Option<Ipv4Addr>,
+    seen: &mut RemoteResponse,
 ) -> Vec<RTCIceCandidateInit> {
     let Some(exchange) = response.get("exchangeResponse").and_then(Value::as_str) else {
         return Vec::new();
@@ -333,6 +338,7 @@ fn extract_remote_candidates(
     let mut decoded = Vec::new();
     for candidate in candidates {
         let Some(candidate) = parse_remote_candidate(candidate) else {
+            seen.note(None, false, 0);
             continue;
         };
         // A console publishes itself over Teredo, so its reachable IPv4 endpoint only exists
@@ -341,7 +347,13 @@ fn extract_remote_candidates(
         // With `lan_override`, the derived WAN address is swapped for the console's LAN IPv4:
         // same listening ports, but the traffic takes the plain LAN path instead of the router's
         // NAT hairpin, which is slow/lossy on many routers and shows up as ever-growing video lag.
-        decoded.extend(teredo_host_candidates(&candidate, lan_override));
+        let derived = teredo_host_candidates(&candidate, lan_override);
+        seen.note(
+            Some(&candidate.candidate),
+            normalize_remote_candidate(&candidate.candidate).is_some(),
+            derived.len(),
+        );
+        decoded.extend(derived);
         if let Some(candidate) = normalize_decoded_candidate(candidate) {
             decoded.push(candidate);
         }

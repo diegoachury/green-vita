@@ -221,6 +221,15 @@ impl StreamingSession {
         (closed, error)
     }
 
+    /// Messages for this session's end, when they replace the usual ones.
+    pub(super) fn closed_screen(&self) -> Option<(&'static str, String)> {
+        self.backend.closed_screen()
+    }
+
+    pub(super) fn error_screen(&self) -> Option<(&'static str, String)> {
+        self.backend.error_screen()
+    }
+
     pub(super) async fn maintain_backend(&mut self) -> Option<String> {
         self.backend.maintain().await
     }

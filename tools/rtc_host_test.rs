@@ -11,7 +11,9 @@ extern crate self as bytes;
 extern crate self as h264_reader;
 extern crate self as rtc;
 extern crate self as rtc_media;
+extern crate self as reqwest;
 extern crate self as rtcp;
+extern crate self as serde_json;
 extern crate self as tokio;
 
 #[path = "rtc_host_stubs.rs"]
@@ -36,6 +38,8 @@ mod mkv;
 mod recording;
 #[path = "../src/pipeline/recovery.rs"]
 mod recovery;
+#[path = "../src/pipeline/startup.rs"]
+mod startup;
 #[path = "../src/pipeline/xhome.rs"]
 mod xhome;
 #[path = "../src/pipeline/clock/queue_delay.rs"]
@@ -58,7 +62,7 @@ mod pipeline {
     pub(crate) use crate::xhome::next_cap;
     pub(crate) use crate::{
         arrivals, auto_balancer, dashboard, downlink_lab, keyframe, media_clock, mkv, recording,
-        recovery, xhome,
+        recovery, startup, xhome,
     };
     pub(crate) mod clock {
         pub(crate) use crate::{queue_delay, send_time};
@@ -187,8 +191,146 @@ mod ice {
         Ok(())
     }
 }
+#[path = "../src/app/error_classify.rs"]
+mod error_classify;
+mod app {
+    pub(crate) use crate::error_classify;
+}
+#[path = "../src/jobs.rs"]
+mod jobs;
+
+/// The service side of a home or cloud session, as a test scripts it.
+#[derive(Clone, Default)]
+pub struct Stream {
+    pub session_id: String,
+    service: std::sync::Arc<std::sync::Mutex<Service>>,
+}
+#[derive(Default)]
+pub struct Service {
+    pub path: String,
+    /// Outcomes in order. Out of them, the request stays pending.
+    pub posts: std::collections::VecDeque<std::result::Result<(), String>>,
+    pub polls: std::collections::VecDeque<std::result::Result<Option<Vec<String>>, String>>,
+    pub keepalive: Option<&'static str>,
+    pub worker_error: Option<String>,
+    events: Option<std::sync::mpsc::SyncSender<worker::RtcWorkerEvent>>,
+}
+impl Stream {
+    pub fn session_path(&self) -> String {
+        self.service.lock().unwrap().path.clone()
+    }
+    async fn post_ice_candidates(&self, _: Vec<peer_connection::transport::RTCIceCandidateInit>) -> Result<()> {
+        let next = std::future::poll_fn(|_| match self.service.lock().unwrap().posts.pop_front() {
+            Some(outcome) => std::task::Poll::Ready(outcome),
+            None => std::task::Poll::Pending,
+        });
+        next.await.map_err(Error::msg)
+    }
+    async fn poll_ice_candidates(
+        &self,
+        _: &startup::Startup,
+    ) -> Result<Option<Vec<peer_connection::transport::RTCIceCandidateInit>>> {
+        let next = std::future::poll_fn(|_| match self.service.lock().unwrap().polls.pop_front() {
+            Some(outcome) => std::task::Poll::Ready(outcome),
+            None => std::task::Poll::Pending,
+        });
+        let lines = next.await.map_err(Error::msg)?;
+        Ok(lines.map(|lines| {
+            let make = |candidate| peer_connection::transport::RTCIceCandidateInit { candidate, ..Default::default() };
+            lines.into_iter().map(make).collect()
+        }))
+    }
+    async fn send_keepalive(&self) -> Result<Value> {
+        Ok(Value(self.service.lock().unwrap().keepalive.unwrap_or_default()))
+    }
+    async fn stop(&self) -> Result<Value> {
+        Ok(Value(""))
+    }
+}
+/// A JSON object whose every field is this string.
+pub struct Value(&'static str);
+impl Value {
+    pub fn get(&self, _: &str) -> Option<&Value> {
+        Some(self)
+    }
+    pub fn as_str(&self) -> Option<&str> {
+        Some(self.0)
+    }
+}
+impl std::fmt::Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+mod api_xbox {
+    pub(crate) mod streaming {
+        pub(crate) mod rtc {
+            pub(crate) mod worker {
+                use crate::{startup::Startup, worker::*, *};
+                /// Fails before it binds a socket: no test opens one.
+                struct Broken(String, Startup);
+                impl RtcWorkerProvider for Broken {
+                    type Protocol = crate::NoProtocol;
+                    fn create_peer(&self) -> Result<(Peer, Self::Protocol)> {
+                        Err(Error::msg(&self.0))
+                    }
+                    fn session_config(&self) -> session::RtcSessionConfig {
+                        unreachable!()
+                    }
+                    fn startup(&self) -> Startup {
+                        self.1.clone()
+                    }
+                    async fn exchange_sdp(&self, _: &peer_connection::sdp::RTCSessionDescription) -> Result<String> {
+                        unreachable!()
+                    }
+                }
+                pub(crate) fn spawn(
+                    stream: Stream,
+                    _: bool,
+                    _: crate::xhome::Profile,
+                    _: crate::recording::Feed,
+                    startup: Startup,
+                ) -> Result<RtcWorker> {
+                    let mut service = stream.service.lock().unwrap();
+                    if let Some(message) = service.worker_error.take() {
+                        return RtcWorker::spawn(Broken(message, startup));
+                    }
+                    #[cfg(test)]
+                    {
+                        let (worker, events) = crate::worker::detached_for_test(startup);
+                        service.events = Some(events);
+                        return Ok(worker);
+                    }
+                    #[cfg(not(test))]
+                    unreachable!()
+                }
+            }
+        }
+    }
+}
+struct NoProtocol;
+impl session::RtcSessionBackend for NoProtocol {
+    fn handle_channel_open(&mut self, _: &mut Peer, _: u16) {}
+    fn handle_channel_message(&mut self, _: &mut Peer, _: u16, _: &[u8]) {}
+    fn send_gamepad_frame(&mut self, _: &mut Peer, _: input::GamepadFrame, _: bool) -> bool {
+        true
+    }
+    fn send_pointer_event(&mut self, _: &mut Peer, _: input::PointerEvent) {}
+    fn server_video_size(&self) -> Option<(u32, u32)> {
+        None
+    }
+}
+#[path = "../src/api_xbox/streaming/backend.rs"]
+mod backend;
+
 mod api {
     pub(crate) mod streaming {
+        pub(crate) enum PlaybackBackendEvent {
+            Status(String),
+            VideoResolution(u32, u32),
+            Closed,
+            Error(String),
+        }
         pub(crate) use crate::xhome::Profile as VideoQuality;
         pub(crate) mod rtc {
             pub(crate) use crate::receiver as rtp;
@@ -200,3 +342,6 @@ mod api {
 #[cfg(test)]
 #[path = "rtc_session_tests.rs"]
 mod rtc_session_tests;
+#[cfg(test)]
+#[path = "startup_host_tests.rs"]
+mod startup_host_tests;

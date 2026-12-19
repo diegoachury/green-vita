@@ -37,6 +37,20 @@ suite() { # source, extra rustc flags
     fi
 }
 
+# The backend knows it is a Lab build at compile time: its start-up diagnostics
+# run here as Lab, and with the rest of rtc_host_test as any other build.
+lab() {
+    log="$work/lab.log"
+    if XHOME_LAB=1 "$rustc" --edition=2024 -C opt-level=1 -C debug-assertions -C overflow-checks \
+        --test tools/rtc_host_test.rs -o "$work/lab" 2>"$log"; then
+        mkdir -p "$work/run.lab"
+        (cd "$work/run.lab" && "$work/lab" startup_ --test-threads=1) >"$log" 2>&1
+        report "startup_host_tests (Lab)" "$log" $?
+    else
+        report "startup_host_tests (Lab, does not compile)" "$log" 1
+    fi
+}
+
 # The session scenarios wait on the real clock: split them from the rest.
 rtc() {
     log="$work/rtc.log"
@@ -63,10 +77,11 @@ for source in \
     src/api/streaming/rtc/service.rs src/streaming/video/idr_admission.rs src/streaming/input.rs \
     src/api_xbox/streaming/ice_repost.rs src/pipeline/arrivals.rs src/pipeline/auto_balancer.rs \
     src/pipeline/dashboard.rs src/pipeline/downlink_lab.rs src/pipeline/keyframe.rs \
-    src/pipeline/media_clock.rs src/pipeline/recovery.rs src/pipeline/xhome.rs; do
+    src/pipeline/media_clock.rs src/pipeline/recovery.rs src/pipeline/startup.rs src/pipeline/xhome.rs; do
     suite "$source" &
 done
 rtc &
+lab &
 (
     python3 -m unittest discover -s docs/examples -p '*_test.py' >"$work/py.log" 2>&1
     report analyzers "$work/py.log" $?

@@ -85,6 +85,7 @@ La simulación sirve cada cuadro completo en una cola ideal a 2500 kbps. Solo in
 - `python3 docs/examples/recording_smoke.py` genera video y audio sintéticos. Simula una vuelta del reloj RTP de ambas pistas, abre el MKV con FFmpeg y coteja 120 cuadros decodificados y 101 paquetes Opus. Requiere rustc, FFmpeg con libx264 y libopus y ffprobe.
 - `rustc --edition=2024 --test src/pipeline/dashboard.rs -o /tmp/hud-test && /tmp/hud-test` comprueba la normalización por tiempo y los valores ausentes.
 - `python3 docs/examples/check_bar.py --preview barra.png` compila en un directorio temporal el mismo renderizador que usa la Vita, valida siete estados y compara los píxeles del PNG usando filas de memoria más anchas que la imagen.
+- `RUSTC=~/.cargo/bin/rustc sh tools/xhome_host_tests.sh` ejecuta todas las pruebas de host. Incluye las del registro de arranque como compilación Lab y como compilación normal, sin abrir sockets.
 - En Vita real conviene repetir la misma escena sin panel, con panel y con panel más grabación. Mantener la configuración de red fija y alternar el orden. Verificar reproducción, sincronía, espacio libre, FPS, QF, pausas y edad de imagen. Conservar el CSV antes de volver a conectar. Evitar grabar conversaciones o datos privados. El archivo previo al decodificador no sirve para cronometrar congelaciones locales.
 
 ## Registro de recuperación
@@ -98,6 +99,36 @@ La compilación Lab con diagnóstico o balanceador activo guarda los primeros 90
 | Held, Cooldown | Edad del IDR en ms en la primera retención o indicador de urgencia durante la espera. |
 | PliQueued, PliFailed | Resultado al entregar la petición al motor WebRTC. El valor distingue urgencia durante una ráfaga. El envío efectivo por red requiere otro contador. |
 | Decoded, IdDecoded, DecodeError | Duración de la llamada de decodificación en µs. El retorno correcto puede dejar el cuadro en el búfer interno del decodificador. |
+
+## Registro de arranque
+
+En la compilación Lab (`XHOME_LAB=1`), cada intento de Mi consola que termina sin una imagen decodificada añade un resumen a `ux0:data/greenvita-lab/startup.txt`. No hay que activar nada. El archivo conserva los ocho últimos intentos, con el más reciente al final. Si hubo imagen no se escribe. xCloud y las compilaciones normales no lo generan.
+
+Solo contiene contadores, categorías fijas y milisegundos desde el inicio del intento. No guarda direcciones, puertos, identificadores, candidatos, SDP, textos de error, contenido de paquetes ni fechas. En Mi consola de Lab, `worker-error.log` y el detalle en pantalla de un error del worker muestran también solo categorías. Las líneas que versiones anteriores dejaron en `worker-error.log`, y los archivos `last-offer.sdp` y `last-answer.sdp`, sí contienen datos privados. No los compartas.
+
+| Línea | Lectura |
+|---|---|
+| `fin` | Primer motivo conocido. «Fallido» y «cerrado» son estados del motor WebRTC de la Vita y no demuestran que la consola cerrara la conexión. |
+| `etapa alcanzada` | Último paso iniciado, desde crear el peer hasta la sesión en marcha. |
+| `stun previo` | Consulta al servidor STUN antes de la sesión. Distingue respuesta usable, respuesta sin dirección, sin respuesta en 2 s y error. Indica si se añadió el candidato. |
+| `peer actual`, `peer ultimo util` | Estado final y último estado nuevo, conectando o conectado. |
+| `ice ...` | Candidatos por tipo y marca de fin aparte. `en SDP` cuenta líneas y `por consulta` omite repetidos. `en el motor` indica los que aceptó o rechazó WebRTC. |
+| `post ice local` | Publicación de candidatos propios. `pendiente=si` significa que no había respuesta al terminar. |
+| `consulta ice remoto` | Consultas de los candidatos de la consola y su resultado. |
+| `udp enviado`, `udp recibido` | Datagramas de la sesión tras el intercambio SDP, sin la consulta STUN previa. `por forma` mira solo la cabecera. Una respuesta STUN contada no acredita su origen ni su autenticidad. |
+| `rtp audio`, `rtp video` | Primer paquete descifrado y entregado a su pista. |
+
+Combinaciones útiles, sin valor de causa por sí solas:
+
+- `udp recibido: datagramas=0` con peticiones STUN enviadas. No llegó nada al puerto de la sesión.
+- Peticiones recibidas sin respuestas. Llega tráfico con forma STUN, pero no contestaciones a las nuestras.
+- Respuestas STUN y DTLS, sin `conectado`. Hubo ida y vuelta, y el peer no completó la conexión.
+- `conectado` con `rtp video: primero=nunca`. El tramo que falta es el del video.
+- `post ice local` sin `ok`, o `por consulta` a cero. El intercambio de candidatos no se completó.
+
+Límites. El resumen se pierde si la aplicación se cierra de golpe, se apaga la Vita o falla la tarjeta. Los fallos anteriores a la pantalla de transmisión no se registran. Una respuesta tardía de la consulta previa puede aparecer como una respuesta STUN recibida. El motor WebRTC no expone aquí qué par de candidatos probó.
+
+Ensayo. Repite dos intentos en el mismo hotspot con la misma Xbox y un control en la red de casa. Espera al mensaje de error de cada uno antes de reintentar y copia `startup.txt` con VitaShell. El control con imagen no añade ningún bloque.
 
 ## Segunda revisión de rendimiento
 

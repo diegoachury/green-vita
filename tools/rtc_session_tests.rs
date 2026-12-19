@@ -145,6 +145,7 @@ impl Rig {
             audio_sample_rate: 48_000,
             audio_payload_type: 111,
             decoder: DecoderConfig,
+            startup: Default::default(),
         };
         let out = Arc::new(DirectVideoOutput::new(960, 544));
         let s = session::RtcSession::with_transport(peer, transport, NoBackend, config, out).unwrap();
@@ -665,6 +666,7 @@ fn play_pad(edges: bool, play: impl FnOnce(&worker::RtcWorker) + Send + 'static)
         audio_sample_rate: 48_000,
         audio_payload_type: 111,
         decoder: DecoderConfig,
+        startup: Default::default(),
     };
     let out = Arc::new(DirectVideoOutput::new(960, 544));
     let s = session::RtcSession::with_transport(Peer::default(), transport, Pad(sent.clone()), config, out).unwrap();
