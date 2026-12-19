@@ -93,6 +93,7 @@ struct Shared {
     state: AtomicU8,
     queued: AtomicUsize,
     request_idr: AtomicBool,
+    resumed_at: Mutex<Option<Instant>>,
     tx: Mutex<Option<SyncSender<Packet>>>,
 }
 #[derive(Clone, Default)]
@@ -239,6 +240,7 @@ impl Recording {
             .is_err()
             && shared.state.load(Acquire) == PAUSED
         {
+            *shared.resumed_at.lock().unwrap() = Some(Instant::now());
             shared.request_idr.store(true, Release);
             let _ = shared
                 .state
@@ -259,6 +261,7 @@ impl Recording {
     fn start(&mut self, dir: PathBuf) {
         let shared = self.feed.0.clone();
         let (tx, rx) = mpsc::sync_channel(96);
+        *shared.resumed_at.lock().unwrap() = None;
         shared.failure.store(0, Relaxed);
         shared.queued.store(0, Relaxed);
         shared.request_idr.store(true, Release);
@@ -437,18 +440,38 @@ impl Part {
     }
 }
 
+// A pause can straddle the old deadline. Give the sender a full IDR
+// timeout from the last resume, even if no packet has arrived yet.
+fn media_wait(shared: &Shared, last_packet: Instant, now: Instant) -> Duration {
+    let timeout = Duration::from_secs(12);
+    if shared.state.load(Acquire) == PAUSED {
+        return timeout;
+    }
+    let resumed = *shared.resumed_at.lock().unwrap();
+    let latest = last_packet.max(resumed.unwrap_or(last_packet));
+    timeout.saturating_sub(now.saturating_duration_since(latest))
+}
+
 fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Result<()> {
     check_space(shared)?;
     let mut part: Option<Part> = None;
     let mut next_check = Instant::now() + Duration::from_secs(2);
+    let mut last_packet = Instant::now();
+    let mut wait = Duration::from_secs(12);
     loop {
-        let p = match rx.recv_timeout(Duration::from_secs(12)) {
+        let p = match rx.recv_timeout(wait) {
             Ok(p) => p,
-            Err(mpsc::RecvTimeoutError::Timeout) if shared.state.load(Acquire) == PAUSED => {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                wait = media_wait(shared, last_packet, Instant::now());
+                if wait.is_zero() {
+                    break;
+                }
                 continue;
             }
-            Err(_) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        last_packet = Instant::now();
+        wait = Duration::from_secs(12);
         shared.queued.fetch_sub(p.bytes.len(), Relaxed);
         if Instant::now() >= next_check {
             check_space(shared)?;
@@ -523,6 +546,7 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
     };
     f.finish()?;
     if matches!(shared.state.load(Acquire), ARMED | WRITING) {
+        shared.failure.store(NO_MEDIA, Release);
         return Err(io::Error::other("No media for 12 seconds"));
     }
     Ok(())
@@ -542,6 +566,23 @@ mod tests {
         };
         tap.video(0, false, Some((1280, 720)), CONFIG);
         (rec, tap)
+    }
+    #[test]
+    fn pause_does_not_use_up_the_keyframe_deadline() {
+        let shared = Shared::default();
+        let start = Instant::now();
+        let secs = Duration::from_secs;
+        shared.state.store(PAUSED, Release);
+        assert_eq!(media_wait(&shared, start, start + secs(24)), secs(12));
+        *shared.resumed_at.lock().unwrap() = Some(start + secs(35));
+        shared.state.store(ARMED, Release);
+        assert_eq!(media_wait(&shared, start, start + secs(36)), secs(11));
+        assert_eq!(media_wait(&shared, start, start + secs(47)), Duration::ZERO);
+        shared.state.store(WRITING, Release);
+        assert_eq!(
+            media_wait(&shared, start + secs(44), start + secs(47)),
+            secs(9)
+        );
     }
     #[test]
     fn space_messages() {
