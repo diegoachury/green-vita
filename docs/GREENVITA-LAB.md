@@ -140,3 +140,21 @@ Mediciones exploratorias de 0.5.47 con Xbox Series X. Los tres primeros ensayos 
 Las duraciones son distintas. Usa tasas por minuto en comparaciones entre sesiones y controla escena, red y límite antes de atribuir un cambio al código. Para comparar dos CSV ejecuta `python3 docs/examples/compare_sessions.py oficial.csv prueba.csv`. Para separar la fase previa a la grabación, añade `--start 6 --end 48` cuando ese intervalo esté íntegramente libre de grabación. Las diferencias se calculan antes de redondear.
 
 Con una fuente de 60 FPS, el margen desde 51,1 FPS es 17,4 %. Para medir una mejora mayor que el doble en estabilidad, comparar sesiones de 182 intervalos de hotspot. Las metas exploratorias son 20 o menos congelaciones y 168 o menos rechazos con al menos 51,1 FPS y calidad visual comparable. En la prueba antigua, 14 de los 182 intervalos cayeron por debajo de 30 FPS. Una meta adicional es llevarlos a 6 o menos. Para imagen, comparar texto en movimiento y bloques visibles con la misma escena de referencia, caudal y resolución. El SSIM del convertidor del Mac solo caracteriza ese clip.
+
+### Prueba en consola con auto.6
+
+Red de casa, límite de 5000 kbps y TWCC en Auto. En Inicio se compararon 43 intervalos por versión antes de la grabación. La versión oficial tenía el panel apagado. La de prueba mostraba el panel mínimo y tenía activo el diagnóstico, con la adaptación experimental desactivada.
+
+| Escena | Intervalos | FPS medios | Video en Mbps | Edad local p95 en ms | Rechazos | Congelaciones por desbordamiento |
+|---|---:|---:|---:|---:|---:|---:|
+| Inicio con 0.5.47 | 43 | 55,7 | 4,16 | 60,3 | 100 | 2 |
+| Inicio con auto.6 | 43 | 56,6 | 4,61 | 87,0 | 57 | 4 |
+| Partida con auto.6 | 180 | 58,9 | 4,96 | 65,1 | 30 | 7 |
+
+En Inicio hubo un 43 % menos de rechazos y dos congelaciones más. La edad local p95 aumentó 26,7 ms. Se mide desde el encolado hasta la presentación y se toma una muestra por intervalo. Falta una medición de extremo a extremo para conocer la demora del mando. Una ejecución por versión y las diferencias de configuración impiden atribuir estos cambios a la optimización UDP.
+
+En la partida el mínimo fue 37 cuadros en un intervalo. El minuto central transcurrió sin rechazos ni congelaciones por desbordamiento. Hubo 12 intervalos con saturación local y ninguno con presión de red según el clasificador. Los 101 219 paquetes evaluados tenían sello de llegada y no se registraron errores del decodificador. En una traza de recuperación de 90 segundos, 208 de 223 rechazos se concentraron en los 100 ms posteriores a un cuadro clave. Esa traza abarca otra ventana y sus contadores se analizan por separado.
+
+Para aislar el efecto de la versión, comparar la oficial y la de prueba en orden ABBA, con el mismo recorrido y al menos 180 intervalos por pasada. Apagar panel, diagnóstico y grabación. Exigir menos rechazos sin aumentar las congelaciones ni la edad local p95. Repetir en datos móviles antes de recomendar cambios de configuración.
+
+El [plan de pruebas para conexiones lentas](PLAN-XHOME-51.md) detalla los experimentos de auto.8, sus límites y cómo reproducirlos.
