@@ -112,7 +112,7 @@ Para reproducir el análisis local, usa `python3 docs/examples/inspect_recovery.
 
 ## Rendimiento en el hardware de la Vita
 
-Fable 5.2 revisó el código y siete series de mediciones con CPU a 444 MHz y bus a 222 MHz. En el hotspot se registraron 337 rechazos por cola llena y 42 congelaciones por desbordamiento en 182 intervalos. El percentil 95 de los máximos de decodificación por intervalo alcanzó 30,5 ms. Un cuadro a 60 FPS dispone de 16,7 ms. Esos máximos describen picos y no permiten calcular la latencia del mando.
+Fable 5.2 revisó el código y siete series de mediciones con CPU a 444 MHz y bus a 222 MHz. En el hotspot se registraron 337 rechazos por cola llena y 42 congelaciones por desbordamiento en los 182 intervalos obtenidos al excluir los primeros cinco y el último de los 188 del CSV. El percentil 95 de los máximos de decodificación por intervalo alcanzó 30,7 ms. Un cuadro a 60 FPS dispone de 16,7 ms. Esos máximos describen picos y no permiten calcular la latencia del mando.
 
 | Propuesta de software | Estado y comprobación |
 |---|---|
@@ -122,4 +122,21 @@ Fable 5.2 revisó el código y siete series de mediciones con CPU a 444 MHz y bu
 | Esperar actividad del socket | Pendiente. Comparar sondeo con espera acotada sin cambiar el descriptor compartido con Tokio ni retrasar la salida del simulador. |
 | Compartir el cuadro H.264 completo | Pendiente. Compartir memoria entre decodificación y grabación con un límite de bytes y medir la retención cuando la tarjeta escribe lentamente. |
 
+En una prueba aislada en el Mac con bytes 1.12.1, pasar 100 000 datagramas de 1 a 1499 bytes por ambas rutas requirió 200 000 reservas de memoria con la copia anterior y 100 000 con la nueva. Otra prueba de 102 400 mensajes conservó orden, longitud, contenido y puntero al mover el búfer a través del canal. Las cifras solo cubren el paso del búfer. No cuantifican mejoras de FPS ni de latencia.
+
 Comparar al menos cinco repeticiones de tres minutos por variante a 5000 kbps en la misma escena, alternando el orden. Repetir primero la misma versión para conocer la variación natural. Medir sin barra, con barra y con barra más grabación y cinco capturas. Repetir la comparación en hotspot. Registrar huecos de presentación, rechazos y congelaciones por minuto, edad local p95 y errores del grabador. Rechazar cambios que aumenten los huecos o rechazos por encima de la variación natural, eleven la edad p95 más de 15 ms, saturen la cola de grabación o dañen los archivos. El contador rtc_cpu_us mide tiempo transcurrido, incluida la espera. La atribución del cambio de caudal a TWCC aún requiere un control con TWCC desactivado.
+
+## Comparación de rendimiento
+
+Mediciones exploratorias de 0.5.47 con Xbox Series X. Los tres primeros ensayos muestran Inicio. El del hotspot corresponde a una partida. Se quitaron los cinco intervalos iniciales y el último de cada registro. El caudal es el video recibido, no una medición de la capacidad del enlace. FPS son cuadros presentados por intervalo de registro de aproximadamente un segundo. El p95 usa el rango superior entero sobre las muestras de edad local del CSV.
+
+| Red y límite de video | Intervalos | FPS medios | Video medio en Mbps | Edad local p95 en ms | Rechazos | Congelaciones por desbordamiento |
+|---|---:|---:|---:|---:|---:|---:|
+| Casa a 3500 kbps | 44 | 56,8 | 3,21 | 55,3 | 58 | 3 |
+| Casa a 5000 kbps | 43 | 55,7 | 4,16 | 60,3 | 100 | 2 |
+| Casa a 8000 kbps | 39 | 57,9 | 4,53 | 83,3 | 41 | 0 |
+| Hotspot a 5000 kbps | 182 | 51,1 | 4,84 | 80,0 | 337 | 42 |
+
+Las duraciones son distintas. Usa tasas por minuto en comparaciones entre sesiones y controla escena, red y límite antes de atribuir un cambio al código. Para comparar dos CSV ejecuta `python3 docs/examples/compare_sessions.py oficial.csv prueba.csv`. Para separar la fase previa a la grabación, añade `--start 6 --end 48` cuando ese intervalo esté íntegramente libre de grabación. Las diferencias se calculan antes de redondear.
+
+Con una fuente de 60 FPS, el margen desde 51,1 FPS es 17,4 %. Para medir una mejora mayor que el doble en estabilidad, comparar sesiones de 182 intervalos de hotspot. Las metas exploratorias son 20 o menos congelaciones y 168 o menos rechazos con al menos 51,1 FPS y calidad visual comparable. En la prueba antigua, 14 de los 182 intervalos cayeron por debajo de 30 FPS. Una meta adicional es llevarlos a 6 o menos. Para imagen, comparar texto en movimiento y bloques visibles con la misma escena de referencia, caudal y resolución. El SSIM del convertidor del Mac solo caracteriza ese clip.
