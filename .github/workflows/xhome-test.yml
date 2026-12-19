@@ -32,9 +32,14 @@ jobs:
           /tmp/baseline
           rustc --edition=2024 --test src/pipeline/auto_balancer.rs -o /tmp/balance
           /tmp/balance
+          for module in arrivals downlink_lab xhome; do
+            rustc --edition=2024 --test "src/pipeline/$module.rs" -o "/tmp/$module"
+            "/tmp/$module"
+          done
       - name: Build test package
         shell: bash
         env:
+          XHOME_LAB: "1"
           RUSTFLAGS: "-C target-feature=-neon"
         run: |
           export GIT_SHA="${GITHUB_SHA:0:7}"

@@ -5,9 +5,7 @@ use crate::api::streaming::rtc::twcc::recorder::Recorder;
 use crate::pipeline::clock::queue_delay::QueueDelayEstimator;
 use crate::pipeline::clock::send_time::SendTimeUnwrapper;
 use crate::pipeline::media::assembler::{AccessUnitAssembler, AssemblyOutcome};
-use std::collections::VecDeque;
 use std::sync::LazyLock;
-use std::sync::Mutex;
 use bytes::Bytes;
 use h264_reader::annexb::AnnexBReader;
 use h264_reader::nal::sps::SeqParameterSet;
@@ -114,6 +112,9 @@ pub(crate) struct VideoRtp {
     total_bytes: u64,
     /// Queue-delay estimator Q from §4.3 (signed µs, never clamped).
     pub(crate) q_estimator: QueueDelayEstimator,
+    pub(super) socket_stamp: Option<u64>,
+    pub(super) timing: crate::pipeline::xhome::Timing,
+    last_stamp_us: u64,
     /// 2b: abs-send-time unwrapping + anchor for a jump-free source switch
     /// (rate from ast, offset from the RTP-ts gradient at first ast sample).
     ast_unwrapper: SendTimeUnwrapper,
@@ -168,6 +169,9 @@ impl VideoRtp {
             vt_exit_count: 0,
             total_bytes: 0,
             q_estimator: QueueDelayEstimator::new(),
+            socket_stamp: None,
+            timing: Default::default(),
+            last_stamp_us: 0,
             ast_unwrapper: SendTimeUnwrapper::new(),
             ast_active: false,
             ast_anchor_us: 0,
@@ -196,6 +200,22 @@ impl VideoRtp {
     ) -> VideoSampleStats {
         let mut stats = VideoSampleStats::default();
         let mut frame_was_damaged = false;
+        // Correlate before receive_rtx replaces the outer sequence with OSN.
+        // Only video negotiates the TWCC extension on this peer.
+        let arrival = self.socket_stamp.take();
+        let now_us = RX_CLOCK.elapsed().as_micros() as u64;
+        self.timing.record(arrival, now_us);
+        let id = NEG_TWCC_EXT_ID.load(Ordering::Relaxed);
+        if id != 0
+            && let Some(ext) = packet.header.extensions.iter().find(|ext| ext.id == id)
+        {
+            METRICS.rtp_ext_twcc.fetch_add(1, Ordering::Relaxed);
+            if MANUAL_TWCC.load(Ordering::Relaxed)
+                && let Some(seq) = parse_transport_wide_seq(&ext.payload[..])
+            {
+                self.twcc_recorder.record(packet.header.ssrc, seq, arrival.unwrap_or(now_us) as i64);
+            }
+        }
         if packet.payload.is_empty() {
             if self.next_sequence == Some(packet.header.sequence_number) {
                 self.next_sequence = Some(packet.header.sequence_number.wrapping_add(1));
@@ -226,38 +246,6 @@ impl VideoRtp {
         if !packet.header.extensions.is_empty() {
             METRICS.rtp_ext_any.fetch_add(1, Ordering::Relaxed);
         }
-        // 2c diagnostic: does the console annotate the TWCC extension itself
-        // (answer-negotiated id)? rtp_ext_any can't discriminate WHICH ext
-        // arrived — this splits "console skips twcc" from "interceptor bug".
-        let twcc_seen_id = NEG_TWCC_EXT_ID.load(Ordering::Relaxed);
-        if twcc_seen_id != 0
-            && let Some(ext) = packet
-                .header
-                .extensions
-                .iter()
-                .find(|ext| ext.id == twcc_seen_id)
-        {
-            METRICS.rtp_ext_twcc.fetch_add(1, Ordering::Relaxed);
-            // 2c manual path: parse the transport-wide seq (2-byte BE,
-            // verified against rtc-rtp's TransportCcExtension::unmarshal)
-            // and feed the vendored Recorder — flag-gated so record+send
-            // flip together (false = 8385cbc: annotation observed, nothing
-            // sent). Runtime-switchable: per-packet Relaxed read, applies
-            // live mid-stream. Arrival on the SHADOW_CLOCK timeline the CSV uses.
-            if MANUAL_TWCC.load(Ordering::Relaxed)
-                && let Some(twcc_seq) = parse_transport_wide_seq(&ext.payload[..])
-            {
-                // Stamp with TRUE socket arrival (seq-tagged FIFO fed by the
-                // transport from CapturedDatagram.at); SHADOW_CLOCK fallback
-                // covers SRTP drops/reorder so stamps stay monotonic-ish.
-                self.twcc_recorder.record(
-                    packet.header.ssrc,
-                    twcc_seq,
-                    take_twcc_arrival(packet.header.sequence_number),
-                );
-            }
-        }
-
         let packet_timestamp = packet.header.timestamp;
         // RR-first probe: RFC A.3 reception stats for send_rr (every packet).
         self.rr.on_packet(
@@ -369,21 +357,17 @@ impl VideoRtp {
                 } else {
                     grad_us
                 };
-                // arrival_us = same local-µs timeline as slip: wall time since
-                // the session anchor (the slip computation uses
-                // arrival_at.duration_since(anchor_at)).
-                let arrival_us = self.stream_clock_anchor
-                    .map_or(0, |(anchor_at, _)| {
-                        Instant::now().duration_since(anchor_at).as_micros() as u64
+                // Processing can lag capture by tens of ms. Never mix the
+                // fallback timestamp into the delay gradient.
+                if let Some(arrival_us) = arrival.filter(|&t| t >= self.last_stamp_us) {
+                    self.last_stamp_us = arrival_us;
+                    self.timing.frames += 1;
+                    self.q_estimator.push(crate::pipeline::clock::queue_delay::PacketInput {
+                        send_us,
+                        arrival_us,
                     });
-                self.q_estimator.push(crate::pipeline::clock::queue_delay::PacketInput {
-                    send_us,
-                    arrival_us,
-                });
-                // 7b: per-second Q peak maintained alongside the push (mirrors
-                // stream_slip_max_us below; clamp at 0 so a negative Q cannot
-                // wrap the u64 accumulator). drain_metrics() swaps it to 0.
-                METRICS.q_us_max.fetch_max(self.q_estimator.q_us().max(0) as u64, Ordering::Relaxed);
+                    METRICS.q_us_max.fetch_max(self.q_estimator.q_us().max(0) as u64, Ordering::Relaxed);
+                }
             }
         }
 
@@ -1142,57 +1126,8 @@ static SHADOW_CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
 static DELAY_BASE_US: AtomicI64 = AtomicI64::new(i64::MIN);
 
 // ---------------------------------------------------------------------------
-// TWCC socket-arrival stamping (A arm of the 2026-11-01 stamp A/B). The
-// 2026-11-01 diag build measured what we REPORT: median delay 42 µs but a
-// ~36 ms per-second max tail (264 ms spikes). Suspicion: our stamps used
-// processing time (SHADOW_CLOCK at VideoRtp::receive, after the 2048-deep
-// capture channel + pump scheduling), so the tail may be OUR jitter, not
-// radio. The transport now tags video-RTP datagrams with their true wire
-// arrival (CapturedDatagram.at) and the recorder is fed from that.
-// ---------------------------------------------------------------------------
-
-/// Anchor for the socket-arrival µs domain. FORCED by the RX thread before
-/// its recv loop starts, so capture instants can never precede it.
+/// Single monotonic timeline for UDP capture and the TWCC fallback.
 pub(crate) static RX_CLOCK: LazyLock<Instant> = LazyLock::new(Instant::now);
-
-/// (seq, arrival µs on RX_CLOCK) for video-RTP datagrams, capture order.
-/// Pushed by the transport's receive drain, popped by the TWCC record site.
-static TWCC_ARRIVALS: LazyLock<Mutex<VecDeque<(u16, u64)>>> =
-    LazyLock::new(|| Mutex::new(VecDeque::with_capacity(512)));
-
-/// Transport side: staple a video-RTP datagram's capture instant to its seq.
-pub(crate) fn offer_twcc_arrival(seq: u16, at_us: u64) {
-    if let Ok(mut fifo) = TWCC_ARRIVALS.lock() {
-        if fifo.len() >= 512 {
-            fifo.pop_front();
-        }
-        fifo.push_back((seq, at_us));
-    }
-}
-
-/// TWCC record side: the arrival stamp for `seq`. Pops stale heads (the fork
-/// may drop a datagram post-SRTP); falls back to SHADOW_CLOCK when nothing
-/// matches, so fidelity degrades gracefully instead of mis-stamping.
-pub(crate) fn take_twcc_arrival(seq: u16) -> i64 {
-    let shadow = SHADOW_CLOCK.elapsed().as_micros() as i64;
-    let Ok(mut fifo) = TWCC_ARRIVALS.lock() else {
-        return shadow;
-    };
-    while let Some(&(head_seq, at_us)) = fifo.front() {
-        if head_seq == seq {
-            fifo.pop_front();
-            return at_us as i64;
-        }
-        let ahead = seq.wrapping_sub(head_seq);
-        if ahead > 0 && ahead <= 128 {
-            // Head is older and will never be asked for again — evict.
-            fifo.pop_front();
-            continue;
-        }
-        break;
-    }
-    shadow
-}
 
 #[cfg(test)]
 #[path = "rtp_tests.rs"]

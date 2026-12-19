@@ -6,7 +6,8 @@ use bytes::BytesMut;
 use rtc::sansio::Protocol;
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
 use std::net::{SocketAddr, UdpSocket as StdUdpSocket};
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,11 +23,24 @@ struct CapturedDatagram {
     at_us: u64,
 }
 
+/// Per-session counters shared with the receiver's 1 Hz log.
+#[derive(Default)]
+pub(super) struct LinkStats {
+    pub offered_bytes: AtomicU32,
+    pub discarded: AtomicU32,
+    pub queue_max_us: AtomicU32,
+    pub limit: AtomicU32,
+    pub elapsed_ms: AtomicU32,
+    pub feedback_errors: AtomicU32,
+}
+
 /// UDP/ICE transport shared by WebRTC streaming providers.
 pub(crate) struct RtcTransport {
     pub(crate) socket: UdpSocket,
     local_addr: SocketAddr,
     datagrams: Receiver<CapturedDatagram>,
+    pub(super) arrivals: crate::pipeline::arrivals::Arrivals,
+    pub(super) stats: Arc<LinkStats>,
 }
 
 impl RtcTransport {
@@ -34,6 +48,7 @@ impl RtcTransport {
         peer: &mut RTCPeerConnection,
         stun_server: &str,
         route_probe: &str,
+        lab_kbps: u32,
     ) -> Result<Self> {
         let std_socket = StdUdpSocket::bind("0.0.0.0:0")
             .context("failed to bind UDP socket for WebRTC transport")?;
@@ -186,6 +201,8 @@ impl RtcTransport {
             .context("failed to signal end-of-candidates")?;
 
         let (tx, datagrams) = mpsc::sync_channel::<CapturedDatagram>(2048);
+        let stats = Arc::new(LinkStats::default());
+        let rx = stats.clone();
         thread::Builder::new()
             .name("rtc-recv".into())
             .spawn(move || {
@@ -219,6 +236,8 @@ impl RtcTransport {
                 // of the socket; the largest poll-to-poll interval is reported
                 // as rx_gap_max_us (how long this thread went unscheduled).
                 let mut last_poll_at = Instant::now();
+                let mut lab = crate::pipeline::downlink_lab::Downlink::<CapturedDatagram>::new(lab_kbps);
+                let mut epoch: Option<Instant> = None;
                 loop {
                     {
                         let now = Instant::now();
@@ -228,8 +247,24 @@ impl RtcTransport {
                         );
                         last_poll_at = now;
                     }
+                    // Drain even when recv_from would block. Use the simulated
+                    // departure time, including when this thread wakes up late.
+                    if let Some(start) = epoch {
+                        let t = start.elapsed().as_micros() as u64;
+                        rx.limit.store(lab.active_kbps(t), Ordering::Relaxed);
+                        rx.elapsed_ms.store((t / 1000) as u32, Ordering::Relaxed);
+                        while let Some((exit, mut packet)) = lab.pop(t) {
+                            let at = start + Duration::from_micros(exit);
+                            let wait = at.saturating_duration_since(packet.at).as_micros() as u32;
+                            rx.queue_max_us.fetch_max(wait, Ordering::Relaxed);
+                            packet.at = at;
+                            packet.at_us += u64::from(wait);
+                            if tx.send(packet).is_err() { return; }
+                        }
+                    }
                     match rx_socket.recv_from(&mut buf) {
                         Ok((n, peer_addr)) => {
+                            let at = Instant::now();
                             drained_since_idle += 1;
                             // Raw SR census at the true wire layer (RFC 7983:
                             // V=2 + PT=200; SRTCP keeps the 8-byte header in
@@ -261,7 +296,6 @@ impl RtcTransport {
                                     METRICS.sr_anchor_local_wall_us.store(sr_anchor_local_wall_us, Ordering::Relaxed);
                                 }
                             }
-                            let at = Instant::now();
                             let datagram = CapturedDatagram {
                                 data: buf[..n].to_vec(),
                                 peer_addr,
@@ -270,7 +304,19 @@ impl RtcTransport {
                                     .duration_since(*crate::api::streaming::rtc::rtp::RX_CLOCK)
                                     .as_micros() as u64,
                             };
-                            if tx.send(datagram).is_err() {
+                            if lab_kbps > 0 && epoch.is_none() && n >= 12
+                                && buf[0] >> 6 == 2 && matches!(buf[1] & 127, 100 | 102)
+                            {
+                                epoch = Some(at);
+                            }
+                            if let Some(start) = epoch {
+                                let bytes = n + 28; // IPv4 + UDP, all inbound traffic
+                                rx.offered_bytes.fetch_add(bytes as u32, Ordering::Relaxed);
+                                let t = at.duration_since(start).as_micros() as u64;
+                                if !lab.push(t, bytes, datagram) {
+                                    rx.discarded.fetch_add(1, Ordering::Relaxed);
+                                }
+                            } else if tx.send(datagram).is_err() {
                                 break;
                             }
                         }
@@ -296,6 +342,8 @@ impl RtcTransport {
             socket,
             local_addr,
             datagrams,
+            arrivals: Default::default(),
+            stats,
         })
     }
 
@@ -313,11 +361,7 @@ impl RtcTransport {
                     .rtcp_rtpfb_any
                     .fetch_add(1, Ordering::Relaxed);
             }
-            if bytes.len() >= 2 && bytes[1] == 205 && bytes[0] & 0x1F == 15 {
-                crate::streaming::video::metrics::METRICS
-                    .twcc_sent
-                    .fetch_add(1, Ordering::Relaxed);
-            }
+            let feedback = bytes.len() >= 2 && bytes[1] == 205 && bytes[0] & 0x1F == 15;
             // S5b: NACK (RTPFB FMT=1) leaving the socket — socket-truth
             // count (packets, not seqs) for CSV rtcp_nack_sent.
             if bytes.len() >= 2 && bytes[1] == 205 && bytes[0] & 0x1F == 1 {
@@ -334,6 +378,11 @@ impl RtcTransport {
                     "Failed to send WebRTC UDP packet to {}: {error}",
                     outgoing.transport.peer_addr
                 );
+                if feedback {
+                    self.stats.feedback_errors.fetch_add(1, Ordering::Relaxed);
+                }
+            } else if feedback {
+                METRICS.twcc_sent.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -342,17 +391,7 @@ impl RtcTransport {
         loop {
             match self.datagrams.try_recv() {
                 Ok(datagram) => {
-                    // TWCC socket-arrival stapling: tag video-RTP datagrams
-                    // (our offered video PTs: High 100/101, Main 102/112)
-                    // with their capture instant. Popped by rtp::take_twcc_arrival at the
-                    // recorder site.
-                    if datagram.data.len() >= 4
-                        && datagram.data[0] >> 6 == 2
-                        && matches!(datagram.data[1] & 0x7F, 100 | 101 | 102 | 112)
-                    {
-                        let seq = u16::from_be_bytes([datagram.data[2], datagram.data[3]]);
-                        crate::api::streaming::rtc::rtp::offer_twcc_arrival(seq, datagram.at_us);
-                    }
+                    self.arrivals.offer(&datagram.data, datagram.at_us);
                     let handle_started = Instant::now();
                     if let Err(error) = peer.handle_read(TaggedBytesMut {
                         now: datagram.at,

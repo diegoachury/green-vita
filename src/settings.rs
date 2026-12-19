@@ -197,6 +197,8 @@ pub struct Settings {
     pub video_bitrate_kbps: u32,
     /// Observe xHome conditions without modifying the current stream.
     pub xhome_auto_balance: bool,
+    #[serde(default)]
+    pub xhome_adaptive: bool,
     /// Shows internal stream/session state on the `Streaming` screen. Off by default.
     pub stream_debug_mode: StreamDebugMode,
     /// Home-console LAN IPv4 override (e.g. "192.168.0.123"). When set, home-stream ICE
@@ -306,6 +308,7 @@ impl Default for Settings {
             home_console_ip: None,
             video_bitrate_kbps: 5_000,
             xhome_auto_balance: false,
+            xhome_adaptive: false,
             repair_window: RepairWindow::default(),
             twcc_feedback: TwccFeedback::default(),
             probe_button: 0,
@@ -454,7 +457,7 @@ mod region_bypass_tests {
         let old = r#"{"video_h264_profile":"Baseline","color_profile":"Rgb565","manual_twcc_60ms":true,"region_bypass_history":["1.1.1.1"],"home_console_ip":"192.168.0.10"}"#;
         let settings: Settings = serde_json::from_str(old).expect("old settings parse");
         assert_eq!(settings.home_console_ip.as_deref(), Some("192.168.0.10"));
-        assert!(!settings.xhome_auto_balance);
+        assert!(!settings.xhome_auto_balance && !settings.xhome_adaptive);
         assert_eq!(settings.twcc_feedback, TwccFeedback::Auto);
     }
 

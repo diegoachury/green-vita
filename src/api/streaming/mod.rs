@@ -10,11 +10,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use std::sync::Arc;
 
-#[derive(Clone, Copy)]
-pub(crate) struct VideoQuality {
-    pub cap_kbps: u32,
-    pub observe: bool,
-}
+pub(crate) use crate::pipeline::xhome::Profile as VideoQuality;
 
 pub(crate) enum PlaybackBackendEvent {
     Status(String),

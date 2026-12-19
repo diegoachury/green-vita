@@ -184,7 +184,8 @@ struct VideoStats {
 
 pub(crate) struct VideoReceiver {
     balancer: Option<crate::pipeline::auto_balancer::Balancer>,
-    requested_cap: u32,
+    quality: crate::api::streaming::VideoQuality,
+    link: Arc<super::transport::LinkStats>,
     warmup_rows: u8,
     track_id: Option<MediaStreamTrackId>,
     receiver_id: Option<RTCRtpReceiverId>,
@@ -207,10 +208,12 @@ impl VideoReceiver {
         config: DecoderConfig,
         direct_output: Arc<DirectVideoOutput>,
         quality: crate::api::streaming::VideoQuality,
+        link: Arc<super::transport::LinkStats>,
     ) -> Result<Self> {
         let decoder = VideoDecodeWorker::spawn(config, direct_output)?;
         Ok(Self {
-            requested_cap: quality.cap_kbps,
+            quality,
+            link,
             warmup_rows: 5,
             balancer: quality.observe.then(|| {
                 crate::pipeline::auto_balancer::Balancer::new(quality.cap_kbps)
@@ -252,7 +255,9 @@ impl VideoReceiver {
         _peer: &mut RTCPeerConnection,
         packet: Packet,
         keyframe_requested: &mut bool,
+        stamp: Option<u64>,
     ) {
+        self.rtp.socket_stamp = stamp;
         self.received_packet = true;
         let sample_stats = self.rtp.receive(&self.decoder, packet, keyframe_requested);
         if !sample_stats.nack_requests.is_empty() {
@@ -369,6 +374,7 @@ impl VideoReceiver {
         self.last_twcc_at = Some(now);
         if let Some(mut receiver) = peer.rtp_receiver(receiver_id) {
             if let Err(error) = receiver.write_rtcp(packets) {
+                self.link.feedback_errors.fetch_add(1, Ordering::Relaxed);
                 eprintln!("twcc write_rtcp failed: {error}");
             }
         }
@@ -579,16 +585,18 @@ impl VideoReceiver {
             .encoded_resolution
             .unwrap_or((STREAM_WIDTH, STREAM_HEIGHT));
 
-        // The first build records counterfactual decisions only. Feed the
-        // same one-second snapshot as the CSV, including this interval's rate.
+        // TWCC is the only live actuator. Keep next-session caps in shadow.
+        let timing = std::mem::take(&mut self.rtp.timing);
         let warmed_up = self.warmup_rows == 0;
         self.warmup_rows = self.warmup_rows.saturating_sub(1);
+        let valid = warmed_up && stats_window.as_millis() <= 1500
+            && snapshot.rtp_assembly_count > 0 && timing.reliable(snapshot.rx_gap_max_us);
         let decision = self.balancer.as_mut().map(|balancer| {
             use crate::pipeline::auto_balancer::Sample;
-            let valid = warmed_up && stats_window.as_millis() <= 1500 && snapshot.rtp_assembly_count > 0;
             balancer.observe(valid.then_some(Sample {
                 queue_peak_us: snapshot.q_us_max,
-                slip_us: snapshot.stream_slip_us,
+                // Slip is measured at processing time. Require actual frame damage.
+                slip_us: 0,
                 dam_holes: snapshot.dam_holes,
                 queue_full: snapshot.queue_full,
                 overflow_freezes: snapshot.overflow_freezes,
@@ -601,7 +609,23 @@ impl VideoReceiver {
 
         // Build receiver-level extras for the CSV row.
         let extras = crate::streaming::video::metrics_log::RowExtras {
-            requested_cap: self.requested_cap,
+            auto_valid: u64::from(valid && self.quality.observe),
+            auto_active: u64::from(self.quality.active),
+            auto_observe: u64::from(self.quality.observe),
+            stamp_matched: timing.matched,
+            stamp_missed: timing.missed,
+            stamp_frames: timing.frames,
+            process_delay_max_us: timing.local_max_us,
+            twcc_enabled: u64::from(rtp::MANUAL_TWCC.load(Ordering::Relaxed)),
+            twcc_errors: u64::from(self.link.feedback_errors.swap(0, Ordering::Relaxed)),
+            lab_profile_kbps: u64::from(self.quality.lab_kbps),
+            lab_limit_kbps: u64::from(self.link.limit.load(Ordering::Relaxed)),
+            lab_elapsed_ms: u64::from(self.link.elapsed_ms.load(Ordering::Relaxed)),
+            lab_offered_kbps: u64::from(self.link.offered_bytes.swap(0, Ordering::Relaxed)) * 8
+                / (stats_window.as_millis() as u64).max(1),
+            lab_discarded: u64::from(self.link.discarded.swap(0, Ordering::Relaxed)),
+            lab_queue_max_us: u64::from(self.link.queue_max_us.swap(0, Ordering::Relaxed)),
+            requested_cap: self.quality.cap_kbps,
             auto_next_cap: decision.as_ref().map_or(0, |d| d.next_kbps),
             auto_pressure: decision.as_ref().is_some_and(|d| d.pressure),
             auto_local: decision.as_ref().is_some_and(|d| d.local),

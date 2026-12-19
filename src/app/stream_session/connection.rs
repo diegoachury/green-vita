@@ -125,11 +125,11 @@ impl App {
         );
         // TWCC feedback (2c; hidden setting twcc_feedback): settings → stream
         // start → the per-packet gate in rtp::receive + media::send_twcc.
-        // Auto = on for cloud, off for home (0.5.30).
+        // Explicit On/Off always win. Auto also sends for opt-in adaptive xHome.
         let twcc = self
             .settings
             .twcc_feedback
-            .enabled(matches!(target.kind, StreamKind::Cloud));
+            .enabled(matches!(target.kind, StreamKind::Cloud) || self.settings.xhome_adaptive);
         crate::api::streaming::rtc::rtp::set_manual_twcc(twcc);
         crate::streaming::video::drain::note_session_fact(format!("twcc feedback {twcc}"));
         crate::api::streaming::rtc::probe::BUTTON
@@ -303,11 +303,13 @@ impl App {
                     title_id,
                     session.return_selected,
                     true, // always request 60: the console encodes ~60 regardless of a=framerate (54-session src_fps survey)
-                    crate::api::streaming::VideoQuality {
-                        cap_kbps: self.settings.video_bitrate_kbps,
-                        observe: matches!(session.kind, StreamKind::Home)
-                            && self.settings.xhome_auto_balance,
-                    },
+                    crate::api::streaming::VideoQuality::select(
+                        matches!(session.kind, StreamKind::Home),
+                        self.settings.video_bitrate_kbps,
+                        self.settings.xhome_auto_balance,
+                        self.settings.xhome_adaptive,
+                        std::mem::take(&mut self.lab_next_kbps),
+                    ),
                 ) {
                     Ok(streaming) => Ok(AppState::Streaming(streaming)),
                     Err(error) => {

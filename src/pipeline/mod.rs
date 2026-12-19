@@ -11,7 +11,10 @@
 /// Telemetry is first-class and allocation-free: fixed-size per-frame records
 /// in a single-producer single-consumer lock-free ring.
 
+pub mod arrivals;
 pub mod auto_balancer;
+pub mod downlink_lab;
+pub mod xhome;
 pub mod clock;
 pub mod decode;
 pub(crate) mod keyframe;

@@ -15,6 +15,21 @@ use std::sync::{Arc, Mutex};
 /// Extra per-tick values that live on the video receiver rather than in METRICS.
 #[derive(Default)]
 pub(crate) struct RowExtras {
+    pub(crate) auto_valid: u64,
+    pub(crate) auto_active: u64,
+    pub(crate) auto_observe: u64,
+    pub(crate) stamp_matched: u64,
+    pub(crate) stamp_missed: u64,
+    pub(crate) stamp_frames: u64,
+    pub(crate) process_delay_max_us: u64,
+    pub(crate) twcc_enabled: u64,
+    pub(crate) twcc_errors: u64,
+    pub(crate) lab_profile_kbps: u64,
+    pub(crate) lab_limit_kbps: u64,
+    pub(crate) lab_elapsed_ms: u64,
+    pub(crate) lab_offered_kbps: u64,
+    pub(crate) lab_discarded: u64,
+    pub(crate) lab_queue_max_us: u64,
     pub(crate) requested_cap: u32,
     pub(crate) auto_next_cap: u32,
     pub(crate) auto_pressure: bool,
@@ -116,7 +131,7 @@ impl MetricsCsvLog {
 }
 
 /// Number of CSV columns.
-pub(crate) const COLUMNS: usize = 102;
+pub(crate) const COLUMNS: usize = 117;
 
 /// The CSV columns of one row, name next to value: the header, the row
 /// writer and the tests all come from this one list, so names and values
@@ -221,6 +236,21 @@ fn columns(t_s: u64, s: &MetricsSnapshot, x: &RowExtras) -> [(&'static str, i64)
         ("shown_age_max_us", s.shown_age_max_us as i64),
         ("hud_blit_max_us", s.hud_blit_max_us as i64),
         ("hud_build_max_us", s.hud_build_max_us as i64),
+        ("auto_valid", x.auto_valid as i64),
+        ("auto_active", x.auto_active as i64),
+        ("auto_observe", x.auto_observe as i64),
+        ("stamp_matched", x.stamp_matched as i64),
+        ("stamp_missed", x.stamp_missed as i64),
+        ("stamp_frames", x.stamp_frames as i64),
+        ("process_delay_max_us", x.process_delay_max_us as i64),
+        ("twcc_enabled", x.twcc_enabled as i64),
+        ("twcc_errors", x.twcc_errors as i64),
+        ("lab_profile_kbps", x.lab_profile_kbps as i64),
+        ("lab_limit_kbps", x.lab_limit_kbps as i64),
+        ("lab_elapsed_ms", x.lab_elapsed_ms as i64),
+        ("lab_offered_kbps", x.lab_offered_kbps as i64),
+        ("lab_discarded", x.lab_discarded as i64),
+        ("lab_queue_max_us", x.lab_queue_max_us as i64),
         ("requested_cap_kbps", x.requested_cap as i64),
         ("auto_next_cap_kbps", x.auto_next_cap as i64),
         ("auto_pressure", i64::from(x.auto_pressure)),

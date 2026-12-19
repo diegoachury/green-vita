@@ -30,6 +30,7 @@ pub(crate) struct TitleInitialOverlay {
 
 pub struct App {
     pub settings: Settings,
+    pub(crate) lab_next_kbps: u32,
     pub(crate) service: Service,
     pub(crate) state: AppState,
     pub(crate) menu: MenuState,
@@ -83,6 +84,7 @@ impl App {
         let service = Service::new(settings.locale.as_str());
 
         let mut app = Self {
+            lab_next_kbps: 0,
             service,
             state: AppState::InitializeAuthentication,
             menu: MenuState::default(),

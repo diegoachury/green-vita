@@ -26,6 +26,8 @@ pub enum Command {
     SetStreamDebugMode(StreamDebugMode),
     SetVideoBitrateCap(u32),
     SetAutoBalance(bool),
+    SetAdaptive(bool),
+    SetLab(u32),
     SetRepairWindow(crate::settings::RepairWindow),
     SetLatencyTestMode(bool),
     SetPsButtonCapture(bool),
@@ -43,6 +45,8 @@ enum SettingsRow {
     StreamDebug(StreamDebugMode),
     VideoBitrateCap(u32),
     AutoBalance(bool),
+    Adaptive(bool),
+    Lab(u32),
     RepairWindow(crate::settings::RepairWindow),
     LatencyTest(bool),
     PsButtonCapture(bool),
@@ -103,7 +107,11 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
         app.settings.menu_combo(),
         app.settings.ps_button_capture,
     ));
-    rows.push(SettingsRow::AutoBalance(app.settings.xhome_auto_balance));
+    rows.push(SettingsRow::Adaptive(app.settings.xhome_adaptive));
+    rows.push(SettingsRow::AutoBalance(app.settings.xhome_auto_balance && !app.settings.xhome_adaptive));
+    if option_env!("XHOME_LAB") == Some("1") {
+        rows.push(SettingsRow::Lab(app.lab_next_kbps));
+    }
     rows.push(SettingsRow::VideoBitrateCap(app.settings.video_bitrate_kbps));
     rows.push(SettingsRow::RepairWindow(app.settings.repair_window));
     rows.push(SettingsRow::StreamDebug(app.settings.stream_debug_mode));
@@ -156,7 +164,7 @@ impl SettingsRow {
             Self::SwapShouldersTriggers(_) | Self::PsButtonCapture(_) | Self::MenuShortcut(..) => {
                 Section::Controls
             }
-            Self::AutoBalance(_) | Self::VideoBitrateCap(_) | Self::RepairWindow(_) => {
+            Self::Adaptive(_) | Self::Lab(_) | Self::AutoBalance(_) | Self::VideoBitrateCap(_) | Self::RepairWindow(_) => {
                 Section::Video
             }
             Self::StreamDebug(_) | Self::LatencyTest(_) => Section::Diagnostics,
@@ -215,6 +223,16 @@ impl SettingsRow {
                 )),
                 None,
                 Some("settings-menu-shortcut-sub"),
+            ),
+            Self::Adaptive(enabled) => (
+                plain("settings-xhome-adaptive"),
+                Some(*enabled),
+                Some("settings-xhome-adaptive-sub"),
+            ),
+            Self::Lab(kbps) => (
+                egui::RichText::new(format!("xHome LAB · {kbps} kbps")),
+                Some(*kbps != 0),
+                Some("settings-xhome-lab-sub"),
             ),
             Self::AutoBalance(enabled) => (
                 plain("settings-xhome-auto"),
@@ -287,6 +305,10 @@ impl SettingsRow {
                     crate::settings::MenuShortcut::SelectPs
                 }
                 _ => crate::settings::MenuShortcut::SelectStart,
+            }),
+            Self::Adaptive(enabled) => Command::SetAdaptive(!enabled),
+            Self::Lab(kbps) => Command::SetLab(match *kbps {
+                0 => 3500, 3500 => 2500, 2500 => 1500, 1500 => 20000, _ => 0,
             }),
             Self::AutoBalance(enabled) => Command::SetAutoBalance(!enabled),
             Self::VideoBitrateCap(current) => Command::SetVideoBitrateCap(next_bitrate_preset(*current)),
@@ -654,7 +676,14 @@ impl App {
                 self.settings.latency_test_mode = enabled;
                 self.settings.save();
             }
+            Command::SetLab(kbps) => self.lab_next_kbps = kbps,
+            Command::SetAdaptive(enabled) => {
+                self.settings.xhome_adaptive = enabled;
+                self.settings.xhome_auto_balance = false;
+                self.settings.save();
+            }
             Command::SetAutoBalance(enabled) => {
+                self.settings.xhome_adaptive = false;
                 self.settings.xhome_auto_balance = enabled;
                 self.settings.save();
             }

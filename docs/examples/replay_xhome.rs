@@ -34,10 +34,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .copied()
                 .ok_or_else(|| format!("row {} too short", i + 1))
         };
-        let valid = i >= 5 && value("rtp_assembly_count")?.parse::<u64>()? > 0;
+        let socket_timing = header.contains(&"auto_valid");
+        let valid = if socket_timing {
+            value("auto_valid")? == "1"
+        } else {
+            i >= 5 && value("rtp_assembly_count")?.parse::<u64>()? > 0
+        };
         let sample = Sample {
             queue_peak_us: value("q_us_max")?.parse()?,
-            slip_us: value("stream_slip_us")?.parse()?,
+            slip_us: if socket_timing {
+                0
+            } else {
+                value("stream_slip_us")?.parse()?
+            },
             dam_holes: value("dam_holes")?.parse()?,
             queue_full: value("queue_full")?.parse()?,
             overflow_freezes: value("overflow_freezes")?.parse()?,
