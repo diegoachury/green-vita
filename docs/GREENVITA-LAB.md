@@ -1,6 +1,19 @@
 # GreenVita Lab para Xbox remota
 
-La compilación de prueba 0.5.47-auto.3 de GitHub Actions usa el identificador `GVLAB0001` y el directorio `ux0:data/greenvita-lab/`. Tiene su propia sesión de Microsoft, configuración y registros. Deja la aplicación oficial instalada. Si compilas con Cargo por tu cuenta, reproduce el paso de aislamiento del [flujo de pruebas](../.github/workflows/xhome-test.yml) antes de generar el VPK. Un build local normal conserva la identidad original.
+La compilación de prueba 0.5.47-auto.5 de GitHub Actions usa el identificador `GVLAB0001` y el directorio `ux0:data/greenvita-lab/`. Tiene su propia sesión de Microsoft, configuración y registros. Deja la aplicación oficial instalada. Si compilas con Cargo por tu cuenta, reproduce el paso de aislamiento del [flujo de pruebas](../.github/workflows/xhome-test.yml) antes de generar el VPK. Un build local normal conserva la identidad original.
+
+## Barra superior y acciones táctiles
+
+Activa **Configuración → Diagnóstico → Overlay de depuración → FPS, red y batería**. La barra compacta se dibuja en el borde superior de la imagen, en 40 de las 544 filas de la pantalla. Las celdas de control están a la derecha. Los botones funcionan durante la transmisión.
+
+| Control | Acción |
+|---|---|
+| Círculo rojo | Iniciar el MKV con video, audio y una pista de indicadores. Al grabar se convierte en un cuadrado rojo para detener. |
+| Dos barras o triángulo | Pausar o reanudar la grabación sin pausar el juego. El archivo continúa desde el siguiente IDR y excluye el tiempo en pausa. |
+| Cámara | Guardar una imagen PNG de 960 × 544 con la barra de indicadores en el mismo directorio del MKV. Tomar una captura requiere copiar un cuadro completo. El icono cambia a verde al guardar o rojo si falla. |
+| Flecha | Plegar o desplegar la barra. Se bloquea durante la captura, la grabación y su pausa. La barra vuelve a mostrarse al iniciar desde el menú rápido. |
+
+Las flechas roja y azul muestran el tráfico enviado y recibido por el socket de la sesión. El icono de video indica el bitrate de video y el de pulso indica GAP. En 0.5.47-auto.5, las velocidades usan bits por segundo. La vista completa presenta diagnósticos adicionales bajo la barra. La captura PNG incluye la barra compacta y prescinde de los diagnósticos ampliados.
 
 ## Grabar una partida en la Vita
 
@@ -9,11 +22,13 @@ La compilación de prueba 0.5.47-auto.3 de GitHub Actions usa el identificador `
 3. Abre de nuevo el menú y elige **Detener grabación**. Antes de salir espera a ver **Grabación guardada**. Si aparece `REC !`, revisa el espacio y la tarjeta. Se puede volver a intentar desde esa misma fila.
 4. Busca los archivos `GreenVita-*.mkv` en `ux0:data/greenvita-lab/recordings/` con VitaShell. No necesitas conectar un cable, tener un Mac encendido ni instalar un plugin para grabar.
 
-El archivo incluye la señal H.264 y el audio Opus recibidos de Xbox, incluyendo conversaciones o notificaciones que se transmitan. No se activa automáticamente ni se envían archivos fuera de la Vita. El punto de captura está antes de la cola del decodificador. Los indicadores y menús locales quedan fuera, igual que los tirones causados solo por la presentación en la Vita. Puede haber huecos cuando se pierde video en la red. Tras detectar un cuadro dañado, se omiten cuadros dependientes hasta recibir otro IDR. La alineación inicial del audio se estima a partir de la llegada de la primera muestra. Falta evaluar la sincronía en partidas largas.
+El archivo incluye la señal H.264 y el audio Opus recibidos de Xbox, incluyendo conversaciones o notificaciones que se transmitan. No se activa automáticamente ni se envían archivos fuera de la Vita. El punto de captura está antes de la cola del decodificador. La tercera pista contiene los indicadores en formato ASS, marcada por defecto y alineada en la parte superior. Un reproductor con soporte de ASS puede mostrarla y ocultarla. El aspecto exacto y la tipografía dependen del reproductor. El video conserva los cuadros enviados por Xbox. Los botones táctiles, los menús locales y los tirones causados solo por la presentación en la Vita quedan fuera de esa pista de video. Puede haber huecos cuando se pierde video en la red. Tras detectar un cuadro dañado, se omiten cuadros dependientes hasta recibir otro IDR. La alineación inicial del audio se estima a partir de la llegada de la primera muestra. Falta evaluar la sincronía en partidas largas.
 
 A 5000 kbps de video calcula unos 37,5 MB por minuto más audio y contenedor. La escritura se realiza en segundo plano y se interrumpe al saturar la cola de 96 mensajes o 2 MiB de datos, ante errores de escritura o si la comprobación de espacio informa menos de 64 MiB disponibles. La comprobación inicial se repite aproximadamente cada dos segundos. Se abre otra parte al cambiar la configuración de video o al recibir un IDR después de acumular aproximadamente 1 GiB. Si no llega ese IDR dentro del margen de 16 MiB, se interrumpe la grabación. Una interrupción puede dejar un archivo incompleto.
 
-El [MKV](https://www.matroska.org/technical/codec_specs.html) se escribe sin índice ni duración final para permitir escritura secuencial. La búsqueda puede ser limitada. Opcionalmente se puede reconstruir el índice en un ordenador con `ffmpeg -i entrada.mkv -c copy indexado.mkv`.
+Si el inicio falla, abre el menú rápido y revisa la fila de grabación. `REC ! <64 MiB` indica poco espacio libre, `ux0:` un fallo al consultar la tarjeta, `FIFO` una cola llena, `RAM` que el hilo de escritura no arrancó, `IDR` que falta un cuadro clave válido e `I/O` un fallo al preparar o escribir el archivo.
+
+El [MKV](https://www.matroska.org/technical/codec_specs.html) se escribe sin índice ni duración final para permitir escritura secuencial. La búsqueda puede ser limitada. Opcionalmente se puede reconstruir el índice en un ordenador con `ffmpeg -i entrada.mkv -map 0 -c copy indexado.mkv`.
 
 ## Indicadores durante el juego
 
@@ -23,6 +38,7 @@ Ve a **Configuración → Diagnóstico → Overlay de depuración** y elige **FP
 |---|---|
 | FPS y resolución | Cuadros que presentó la Vita por segundo real del intervalo y dimensiones de la señal de entrada. |
 | BAT | Porcentaje de batería. El signo + indica carga. |
+| Subida | kbps de carga UDP enviada con éxito, incluyendo el control y los informes. |
 | RX | Mbps recibidos en el socket de la sesión, incluyendo audio, video y retransmisiones, antes del limitador de prueba. Excluye cabeceras IP y UDP. |
 | Wi-Fi | Señal entre Vita y punto de acceso. Al usar un hotspot, las barras de cobertura celular son otra medida. |
 | V | Bitrate de video recibido en kbps, estimado con la carga y la cabecera RTP básica. |
@@ -64,7 +80,20 @@ La simulación sirve cada cuadro completo en una cola ideal a 2500 kbps. Solo in
 - `rustc --edition=2024 --test tools/recording_test.rs -o /tmp/record-test && /tmp/record-test` cubre contenedor, memoria, fallos, reinicios, cambio de resolución, reloj y recuperación.
 - `python3 docs/examples/recording_smoke.py` genera video y audio sintéticos. Simula una vuelta del reloj RTP de ambas pistas, abre el MKV con FFmpeg y coteja 120 cuadros decodificados y 101 paquetes Opus. Requiere rustc, FFmpeg con libx264 y libopus y ffprobe.
 - `rustc --edition=2024 --test src/pipeline/dashboard.rs -o /tmp/hud-test && /tmp/hud-test` comprueba la normalización por tiempo y los valores ausentes.
-- Pendiente en Vita real. Repetir la misma escena sin panel, con panel y con panel más grabación. Mantener la configuración de red fija y alternar el orden. Verificar reproducción, sincronía, espacio libre, FPS, QF, pausas y edad de imagen. Conservar el CSV antes de volver a conectar. Evitar grabar conversaciones o datos privados. El archivo previo al decodificador no sirve para cronometrar congelaciones locales.
+- `python3 docs/examples/check_bar.py --preview barra.png` compila en un directorio temporal el mismo renderizador que usa la Vita, valida siete estados y compara los píxeles del PNG usando filas de memoria más anchas que la imagen.
+- En Vita real conviene repetir la misma escena sin panel, con panel y con panel más grabación. Mantener la configuración de red fija y alternar el orden. Verificar reproducción, sincronía, espacio libre, FPS, QF, pausas y edad de imagen. Conservar el CSV antes de volver a conectar. Evitar grabar conversaciones o datos privados. El archivo previo al decodificador no sirve para cronometrar congelaciones locales.
+
+## Registro de recuperación
+
+La compilación Lab con diagnóstico o balanceador activo guarda los primeros 90 segundos o 8192 eventos de recuperación en `ux0:data/greenvita-lab/recovery.csv`. El registro se escribe al salir de la transmisión. Usa tiempo relativo en microsegundos. Las marcas RTP son de 90 kHz y pueden dar la vuelta. Una línea al final informa de pérdidas por contención y del límite de capacidad.
+
+| Evento | Valor |
+|---|---|
+| IdArrival | Tamaño del cuadro de referencia antes de enviarlo a la cola. |
+| IdQueued, IdRejected, Rejected | Profundidad observada antes de la admisión. La marca RTP permite identificar el cuadro. |
+| Held, Cooldown | Edad del IDR en ms en la primera retención o indicador de urgencia durante la espera. |
+| PliQueued, PliFailed | Resultado al entregar la petición al motor WebRTC. El valor distingue urgencia durante una ráfaga. El envío efectivo por red requiere otro contador. |
+| Decoded, IdDecoded, DecodeError | Duración de la llamada de decodificación en µs. El retorno correcto puede dejar el cuadro en el búfer interno del decodificador. |
 
 ## Segunda revisión de rendimiento
 
@@ -75,4 +104,4 @@ Claude Code con Fable 5.2 recibió siete series de contadores por intervalo, el 
 
 Se recuperó el registro por evento de la prueba a 2500 y se cotejaron sus 318 líneas de desbordamiento con las guardadas durante el ensayo. En la sesión entera hubo 154 llegadas de IDR, 285 rechazos con ocultación y 33 congelaciones por desbordamiento. En 96 de las 107 solicitudes retenidas ya se había detectado un rechazo con ocultación desde la última llegada de IDR. Después de 106 de esas 107 retenciones se observó otro IDR. Solo una vez llegó antes de los 280 ms medidos desde el IDR anterior. Esto reduce la prioridad de cancelar solicitudes. El orden de los mensajes del registro no permite saber la secuencia RTP del cuadro rechazado, si el IDR se aceptó ni si la petición salió del socket. Conservar la política actual mientras se investiga.
 
-Para reproducir el análisis local, usa `python3 docs/examples/inspect_recovery.py decoder-drain.txt partida.mkv`. Cada archivo es opcional si se dispone del otro. El programa imprime solo contadores. Requiere ffprobe para procesar video. Clasifica como candidatos los cuadros en los que todas las particiones VCL observadas son de tipo 1 con nal_ref_idc igual a cero. La grabación puede omitir intervalos dañados. El análisis no descarta cuadros de la partida ni modifica el archivo.
+Para reproducir el análisis local, usa `python3 docs/examples/inspect_recovery.py decoder-drain.txt recovery.csv partida.mkv`. Puedes pasar uno o varios archivos. En recovery.csv compara las marcas RTP con el último IDR admitido y separa los tiempos de decodificación de cuadros clave y normales. Revisa primero los eventos perdidos por contención o límite de memoria. El programa imprime solo contadores. Requiere ffprobe para procesar video. Clasifica como candidatos los cuadros en los que todas las particiones VCL observadas son de tipo 1 con nal_ref_idc igual a cero. La grabación puede omitir intervalos dañados. El análisis no descarta cuadros de la partida ni modifica el archivo.

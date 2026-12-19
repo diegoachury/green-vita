@@ -5,6 +5,8 @@ sent. An IDR in this log has not necessarily been accepted by the decoder.
 """
 import argparse
 from collections import Counter
+import csv
+from math import ceil
 from pathlib import Path
 import re
 import subprocess
@@ -45,6 +47,52 @@ def events(lines):
             counts["next_idr_before_280ms"] += delta < 280
             counts["next_idr_400_to_550ms"] += 400 <= delta <= 550
     return counts
+
+
+def recovery(lines):
+    """Classify rejects by RTP order. Do not infer packet loss from a missing event."""
+    rows = list(csv.DictReader(lines))
+    if not rows or list(rows[0]) != ["us", "event", "rtp", "value"]:
+        raise ValueError("Expected a Lab recovery.csv")
+    out = Counter()
+    if not rows[-1]["us"].startswith("//"):
+        out["incomplete"] = 1
+    else:
+        footer = rows.pop()["us"]
+        out["missed"] = int(re.search(r"missed=(\d+)", footer)[1])
+        out["at_capacity"] = int("full=true" in footer)
+    anchor = None
+    calls = {"Decoded": [], "IdDecoded": []}
+    saw_reject = False
+    for row in sorted(rows, key=lambda r: int(r["us"])):
+        kind, rtp, us = row["event"], int(row["rtp"]), int(row["us"])
+        out[kind] += 1
+        if kind in calls:
+            calls[kind].append(int(row["value"]))
+        elif kind == "IdQueued":
+            anchor = rtp, us
+            saw_reject = False
+        elif kind == "Rejected":
+            if anchor is None:
+                out["no_idr_yet"] += 1
+                continue
+            delta = (rtp - anchor[0]) % (2**32)
+            if delta == 0 or delta == 2**31:
+                out["ambiguous_rtp"] += 1
+            elif delta > 2**31:
+                out["earlier_rtp"] += 1
+            else:
+                saw_reject = True
+                out["later_rtp"] += 1
+                if us - anchor[1] <= 100000:
+                    out["later_within_100ms"] += 1
+        elif kind == "PliQueued" and anchor and saw_reject:
+            out["pli_after_later_reject"] += 1
+    for kind, values in calls.items():
+        if values:
+            out[kind + "_avg_us"] = round(sum(values) / len(values))
+            out[kind + "_p95_us"] = sorted(values)[ceil(.95 * len(values)) - 1]
+    return out
 
 
 def units(raw):
@@ -94,5 +142,7 @@ if __name__ == "__main__":
     for path in parser.parse_args().files:
         if path.suffix.lower() == ".mkv":
             print(dict(inspect_mkv(path)))
+        elif path.suffix.lower() == ".csv":
+            print(dict(recovery(path.read_text().splitlines())))
         else:
             print(dict(events(path.read_text().splitlines())))
