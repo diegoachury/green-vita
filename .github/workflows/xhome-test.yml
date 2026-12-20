@@ -19,7 +19,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Test-only follow-ups can check the complete runner without storing another VPK.
+  host-regression:
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, '[host-only]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Host regression suite
+        run: |
+          rustc --version
+          python3 --version
+          sh tools/xhome_host_tests.sh
   test:
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, '[host-only]')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     container:
@@ -42,7 +57,7 @@ jobs:
             /tmp/lab-test --test-threads=1
           done
           XHOME_LAB=1 rustc --edition=2024 --test tools/rtc_host_test.rs -o /tmp/lab-startup
-          /tmp/lab-startup startup_ astra51:: --test-threads=1
+          /tmp/lab-startup startup_ astra51:: recover51_ --test-threads=1
           rustc --edition=2024 --test src/streaming/input.rs -o /tmp/input
           /tmp/input
           for module in arrivals downlink_lab xhome dashboard recovery; do

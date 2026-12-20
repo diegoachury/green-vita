@@ -110,6 +110,30 @@ Con `observe51.on`, la traza reemplaza la ventana fija por segmentos circulares 
 - `python3 docs/examples/inspect_recovery.py recovery.csv` comprueba los contadores y eventos conservados.
 - `python3 docs/examples/lab51_compare.py menu <12 rutas CSV>` compara tres bloques de cuatro sesiones de 180 s en orden ABBA, BAAB y ABBA. Para B abrir el menú de 147 a 152 s. Sustituir menu por plc o pli para cambios aislados, sin abrir el menú durante esos 180 s. El resultado REVIEW exige revisar además la escena, las desconexiones y los eventos de recuperación.
 
+### Ensayo `recover51.on`
+
+Conserva una petición de cuadro clave que la compuerta descartó por llegar demasiado pronto y la ofrece otra vez en cuanto la compuerta la admitiría. Solo cuentan dos peticiones: la urgente con la imagen congelada y la que abre la reparación de un cuadro perdido.
+
+| Regla | Detalle |
+|---|---|
+| Dónde funciona | Compilación Lab, Xbox de casa y perfil Balance. En otro perfil el archivo no tiene efecto |
+| Observación | No depende de `observe51.on`. Funciona con él y sin él |
+| Exclusión | Si coincide con `plc51.on` o `pli51.on` no corre ninguno de los tres cambios |
+| Plazos | Los mismos: 300 ms desde el último envío, 2 s en tormenta y la espera tras un IDR. La oferta nunca es urgente |
+| Cantidad | Una oferta por reparación, dentro del límite de ocho de los reintentos automáticos |
+| Cancelación | Otro envío, la retención por la compuerta, un IDR admitido, el fin de la espera o una desconexión |
+
+No cambia la primera petición cuando la compuerta la admite, ni el silencio en el que nadie pidió nada.
+
+**Cómo comprobar que estuvo activo**. No hay columnas nuevas: `metrics.csv` conserva 215. Al salir de la transmisión, la última línea de `recovery.csv` termina en `recover51=1 reask_kept=N reask_sent=N`. Si el ensayo no corrió, por perfil, mezcla o falta del archivo, ese texto no aparece. Con `recover51=1` y los dos contadores a cero el ensayo estuvo activo, pero no hizo falta.
+
+- `reask_kept` cuenta las peticiones conservadas. Muchas se cancelan porque otra vía pide antes o porque llega el IDR.
+- `reask_sent` cuenta las que aceptó el motor WebRTC. No prueba su salida por la red.
+- Cada una deja un evento `PliRetry` con valor 1 (imagen congelada) o 2 (apertura de una reparación). El valor 0 es un reintento corriente. Sin observación, los eventos terminan a los 90 s o a los 8192. Los dos contadores del pie abarcan toda la sesión.
+- `pli_retry` de `metrics.csv` suma también estos envíos.
+
+El banco opcional `tools/recover51_bench.rs` compara control y ensayo con las mismas semillas sobre la sesión RTC real y un reloj virtual, solo en macOS. La red y las respuestas de la Xbox son supuestos. Acorta la espera local entre un descarte y la siguiente petición. El hueco visible solo mejora si la petición anterior no dio resultado.
+
 ## Registro de recuperación
 
 Sin el marcador de observación, la compilación Lab con diagnóstico o balanceador activo guarda los primeros 90 segundos o 8192 eventos de recuperación en `ux0:data/greenvita-lab/recovery.csv`. El registro se escribe al salir de la transmisión. Usa tiempo relativo en microsegundos. Las marcas RTP son de 90 kHz y pueden dar la vuelta. Una línea al final informa de pérdidas por contención y del límite de capacidad.

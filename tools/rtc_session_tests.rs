@@ -11,6 +11,21 @@ use std::time::{Duration, Instant};
 
 #[path = "astra51.rs"]
 mod astra51;
+#[path = "recover51_tests.rs"]
+mod recover51_tests;
+/// Only in the optional bench: `rustc --cfg recover51_bench`, on a Mac.
+#[cfg(recover51_bench)]
+#[path = "recover51_bench.rs"]
+mod recover51_bench;
+#[cfg(recover51_bench)]
+#[path = "virtual_clock.rs"]
+mod virtual_clock;
+#[cfg(not(recover51_bench))]
+mod virtual_clock {
+    pub fn advance(time: std::time::Duration) {
+        std::thread::sleep(time);
+    }
+}
 #[path = "video_damage_tests.rs"]
 mod video_damage_tests;
 
@@ -187,7 +202,7 @@ impl Rig {
     fn quiet(&mut self, time: Duration) {
         let until = Instant::now() + time;
         while Instant::now() < until {
-            std::thread::sleep(ms(1));
+            virtual_clock::advance(ms(1));
             self.pump();
         }
     }
