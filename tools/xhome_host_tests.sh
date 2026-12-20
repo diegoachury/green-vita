@@ -44,10 +44,10 @@ lab() {
     if XHOME_LAB=1 "$rustc" --edition=2024 -C opt-level=1 -C debug-assertions -C overflow-checks \
         --test tools/rtc_host_test.rs -o "$work/lab" 2>"$log"; then
         mkdir -p "$work/run.lab"
-        (cd "$work/run.lab" && "$work/lab" startup_ --test-threads=1) >"$log" 2>&1
-        report "startup_host_tests (Lab)" "$log" $?
+        (cd "$work/run.lab" && "$work/lab" startup_ astra51:: --test-threads=1) >"$log" 2>&1
+        report "startup + astra51 (Lab)" "$log" $?
     else
-        report "startup_host_tests (Lab, does not compile)" "$log" 1
+        report "startup + astra51 (Lab, does not compile)" "$log" 1
     fi
 }
 
@@ -73,7 +73,7 @@ rtc() {
 }
 
 for source in \
-    tools/xhome_baseline.rs tools/recording_test.rs tools/presentation_test.rs tools/decode_host_test.rs \
+    tools/xhome_baseline.rs tools/recording_test.rs tools/presentation_test.rs tools/metrics51_test.rs tools/decode_host_test.rs \
     src/api/streaming/rtc/service.rs src/streaming/video/idr_admission.rs src/streaming/input.rs \
     src/api_xbox/streaming/ice_repost.rs src/pipeline/arrivals.rs src/pipeline/auto_balancer.rs \
     src/pipeline/dashboard.rs src/pipeline/downlink_lab.rs src/pipeline/keyframe.rs \

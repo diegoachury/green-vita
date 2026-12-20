@@ -856,12 +856,19 @@ mod tests {
         fn check(&mut self) {
             let guard = HISTORY.lock().unwrap();
             let ring = guard.as_ref().unwrap().ring.as_ref().unwrap();
+            // Segments per episode slot, in one pass: this runs on every event.
+            let (mut counts, mut held) = ([0_usize; SEGMENTS], 0);
+            for segment in &ring.segments {
+                if segment.episode != NONE {
+                    counts[usize::from(segment.episode)] += 1;
+                    held += 1;
+                }
+            }
             for (slot, e) in ring.episodes.iter().enumerate() {
-                let held = ring.segments.iter().filter(|s| usize::from(s.episode) == slot).count();
+                let held = counts[slot];
                 assert_eq!(held, usize::from(e.segments));
                 assert!(e.segments <= EPISODE_SEGMENTS && (e.id != 0 || held == 0));
             }
-            let held = ring.segments.iter().filter(|s| s.episode != NONE).count();
             assert!(held <= FROZEN);
             self.held = self.held.max(held);
         }

@@ -620,7 +620,7 @@ pub mod io {
                     prev_dropped_packets: std::mem::take(&mut self.dropped),
                     prev_padding_packets: 0,
                 });
-                if seq == self.filled.0 {
+                if !self.filled.empty() && matches!(Span(seq, after).side(self.filled.0), Some(Less | Equal)) {
                     self.skip_head();
                 }
                 self.purge_consumed();
@@ -882,6 +882,8 @@ pub struct Peer {
 }
 pub const VIDEO_SSRC: u32 = 7;
 pub const VIDEO_TRACK: &str = "video";
+pub const AUDIO_TRACK: &str = "audio";
+pub const AUDIO_PT: u8 = 111;
 
 impl Peer {
     pub fn handle_read(&mut self, read: shared::TaggedBytesMut) -> Result<()> {
@@ -900,7 +902,8 @@ impl Peer {
             extensions: Vec::new(),
         };
         let packet = rtp::Packet { header, payload: Bytes::copy_from_slice(&d[12..]) };
-        self.incoming.push_back(RTCMessage::RtpPacket(VIDEO_TRACK.to_owned(), packet));
+        let track = if packet.header.payload_type == AUDIO_PT { AUDIO_TRACK } else { VIDEO_TRACK };
+        self.incoming.push_back(RTCMessage::RtpPacket(track.to_owned(), packet));
         Ok(())
     }
     pub fn poll_read(&mut self) -> Option<RTCMessage> {

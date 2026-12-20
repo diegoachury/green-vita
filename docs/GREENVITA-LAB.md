@@ -88,9 +88,31 @@ La simulación sirve cada cuadro completo en una cola ideal a 2500 kbps. Solo in
 - `RUSTC=~/.cargo/bin/rustc sh tools/xhome_host_tests.sh` ejecuta todas las pruebas de host. Incluye las del registro de arranque como compilación Lab y como compilación normal, sin abrir sockets.
 - En Vita real conviene repetir la misma escena sin panel, con panel y con panel más grabación. Mantener la configuración de red fija y alternar el orden. Verificar reproducción, sincronía, espacio libre, FPS, QF, pausas y edad de imagen. Conservar el CSV antes de volver a conectar. Evitar grabar conversaciones o datos privados. El archivo previo al decodificador no sirve para cronometrar congelaciones locales.
 
+## Ensayos instrumentados de auto.15
+
+Los indicadores de prueba se leen al iniciar xHome en Lab con observación activa, por ejemplo Balance. En `ux0:data/greenvita-lab/` se admiten estos archivos vacíos.
+
+| Archivos | Efecto durante la siguiente conexión |
+|---|---|
+| Ninguno | Comportamiento anterior, sin experimentos |
+| `observe51.on` | Registro de episodios con reloj común, transición de menú y diagnóstico de audio y vídeo |
+| `observe51.on` y `plc51.on` | Además, ocultación de pérdidas de audio solo al reproducir. Límite por hueco de 60 ms y por cola estimada de 120 ms. La grabación recibe los paquetes originales |
+| `observe51.on` y `pli51.on` | Además, aplazamiento de la petición por daño hasta el siguiente cuadro completo o el vencimiento de 50 ms. Se respetan las protecciones de envío. La espera real incluye el tiempo hasta la siguiente vuelta del hilo RTC |
+| Ambos experimentos juntos | Ningún cambio de reproducción o envío. La observación depende de su propio archivo |
+
+Los marcadores persisten hasta retirarlos. Para volver al control, retirarlos y reconectar. El perfil, el techo y el límite temporal de descarga se eligen por separado. No se recomienda activar las dos variantes. La de vídeo requiere primero observar ráfagas en al menos el 10 % de episodios de daño. Ninguna variante ha sido promovida a los perfiles.
+
+`metrics.csv` conserva las 187 columnas originales y añade 28. Los campos experimentales solo son válidos si `observe51=1`. Las rutas `direct51` y `menu51` valen −1 cuando se desconocen. La cobertura de edad es la suma de `age_valid` dividida por las presentaciones, no el porcentaje de intervalos con una medida. La edad utilizada en percentiles es una muestra por intervalo. El mando mide espera local, no el tiempo hasta ver la acción en pantalla.
+
+Con `observe51.on`, la traza reemplaza la ventana fija por segmentos circulares y marcas independientes, dentro de la reserva original. Se guarda al cierre. El pie informa de recortes, eventos perdidos y episodios conservados. `cut` indica un episodio truncado. Los recortes son deliberados y los eventos omitidos bajo contención se contabilizan por separado. No extrapolar recuentos de episodios al total. Usar los totales del CSV de intervalos. El analizador evita atribuir rechazos al IDR previo si hay tramos omitidos.
+
+- `python3 docs/examples/xhome_profiles.py metrics.csv` muestra el tramo completo y separa presentación directa, menú y transición.
+- `python3 docs/examples/inspect_recovery.py recovery.csv` comprueba los contadores y eventos conservados.
+- `python3 docs/examples/lab51_compare.py menu <12 rutas CSV>` compara tres bloques de cuatro sesiones de 180 s en orden ABBA, BAAB y ABBA. Para B abrir el menú de 147 a 152 s. Sustituir menu por plc o pli para cambios aislados, sin abrir el menú durante esos 180 s. El resultado REVIEW exige revisar además la escena, las desconexiones y los eventos de recuperación.
+
 ## Registro de recuperación
 
-La compilación Lab con diagnóstico o balanceador activo guarda los primeros 90 segundos o 8192 eventos de recuperación en `ux0:data/greenvita-lab/recovery.csv`. El registro se escribe al salir de la transmisión. Usa tiempo relativo en microsegundos. Las marcas RTP son de 90 kHz y pueden dar la vuelta. Una línea al final informa de pérdidas por contención y del límite de capacidad.
+Sin el marcador de observación, la compilación Lab con diagnóstico o balanceador activo guarda los primeros 90 segundos o 8192 eventos de recuperación en `ux0:data/greenvita-lab/recovery.csv`. El registro se escribe al salir de la transmisión. Usa tiempo relativo en microsegundos. Las marcas RTP son de 90 kHz y pueden dar la vuelta. Una línea al final informa de pérdidas por contención y del límite de capacidad.
 
 | Evento | Valor |
 |---|---|

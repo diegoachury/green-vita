@@ -1,7 +1,8 @@
 //! greenvita-51 video: passive gap and damage diagnosis, and the opt-in wait
 //! before the request of a damage episode. Synthetic packets only.
-//! The cost table is not part of the suite:
+//! The measurements are not part of the suite. The cost needs an idle computer:
 //!   rtc-host --ignored --nocapture --test-threads=1 video51_cost
+//!   rtc-host --ignored --nocapture --test-threads=1 video51_excess_01ms
 use super::*;
 use crate::recovery::lab51;
 use std::sync::{MutexGuard, PoisonError};
@@ -608,28 +609,40 @@ fn video51_deferring_does_not_touch_the_stream() {
 
 /// How far past 50 ms the request enters the gate: it leaves in the first pump
 /// at or after the deadline, so the excess is the pump's period.
+/// One test per period, so they can run as separate processes at the same time.
+fn excess(period: u64) {
+    let _lab = Lab::new(false, false);
+    let mut us: Vec<i64> = (0..60)
+        .map(|_| {
+            let mut r = playing(Profile::default());
+            damage(&mut r);
+            r.pump();
+            while r.plis() == 0 {
+                std::thread::sleep(ms(period));
+                r.pump();
+            }
+            counts()[5] - 50_000
+        })
+        .collect();
+    us.sort_unstable();
+    let p = |q: usize| us[(us.len() - 1) * q / 100];
+    println!("sleep {period} ms: n=60, excess us p50={} p95={} p99={} max={}", p(50), p(95), p(99), us[59]);
+    assert!(us[0] >= 0);
+}
 #[test]
 #[ignore = "measurement, run it by name with --ignored"]
-fn video51_excess_over_50_ms() {
-    let _lab = Lab::new(false, false);
-    for period in [1, 4, 16] {
-        let mut us: Vec<i64> = (0..60)
-            .map(|_| {
-                let mut r = playing(Profile::default());
-                damage(&mut r);
-                r.pump();
-                while r.plis() == 0 {
-                    std::thread::sleep(ms(period));
-                    r.pump();
-                }
-                counts()[5] - 50_000
-            })
-            .collect();
-        us.sort_unstable();
-        let p = |q: usize| us[(us.len() - 1) * q / 100];
-        println!("sleep {period} ms: n=60, excess us p50={} p95={} p99={} max={}", p(50), p(95), p(99), us[59]);
-        assert!(us[0] >= 0);
-    }
+fn video51_excess_01ms() {
+    excess(1);
+}
+#[test]
+#[ignore = "measurement, run it by name with --ignored"]
+fn video51_excess_04ms() {
+    excess(4);
+}
+#[test]
+#[ignore = "measurement, run it by name with --ignored"]
+fn video51_excess_16ms() {
+    excess(16);
 }
 
 // ---- cost ------------------------------------------------------------------------
@@ -639,7 +652,7 @@ fn video51_excess_over_50_ms() {
 #[ignore = "measurement, run it by name with --ignored"]
 fn video51_cost() {
     let _lab = Lab::new(false, false);
-    past(ms(22_000));
+    past(ms(11_000));
     let modes = [("off", false, false), ("observe", true, false), ("observe+pli", true, true)];
     let mut cost: [Vec<u64>; 3] = Default::default();
     const BLOCK: usize = 64;
@@ -650,9 +663,9 @@ fn video51_cost() {
             let mut f = Feed::new();
             // 10 packets of 1200 bytes per frame, 1 % lost: 6 Mbps at 60 fps.
             let mut rng = Rng(7);
-            let packets: Vec<(u64, rtp::Packet)> = (0..1_280u64)
+            let packets: Vec<(u64, rtp::Packet)> = (0..640u64)
                 .flat_map(|n| {
-                    let idr = (n % 600 == 0).then_some((80, 45));
+                    let idr = (n % 300 == 0).then_some((80, 45));
                     let mut frame = f.enc.frame(idr, 10);
                     frame.iter_mut().for_each(|p| p.payload.resize(1_200, 0xAA));
                     frame.into_iter().enumerate().map(move |(k, p)| (n * 16_667 + k as u64 * 100, p))

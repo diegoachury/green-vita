@@ -55,12 +55,26 @@ def recovery(lines):
     if not rows or list(rows[0]) != ["us", "event", "rtp", "value"]:
         raise ValueError("Expected a Lab recovery.csv")
     out = Counter()
+    partial = False
     if not rows[-1]["us"].startswith("//"):
+        partial = True
         out["incomplete"] = 1
     else:
         footer = rows.pop()["us"]
         out["missed"] = int(re.search(r"missed=(\d+)", footer)[1])
-        out["at_capacity"] = int("full=true" in footer)
+        if "trace51=1" in footer:
+            out["episode_trace"] = 1
+            for key in ("trimmed", "episodes", "evicted", "marks"):
+                match = re.search(rf"\b{key}=(\d+)", footer)
+                if not match:
+                    raise ValueError("Episode summary missing")
+                out[key] = int(match[1])
+            out["episodes_cut"] = footer.count(":cut")
+            out["episodes_whole"] = footer.count(":whole")
+            out["limit_kept"] = int(":limit:" in footer)
+            partial = bool(out["trimmed"] or out["episodes_cut"] or out["missed"])
+        else:
+            out["at_capacity"] = int("full=true" in footer)
     anchor = None
     calls = {"Decoded": [], "IdDecoded": []}
     saw_reject = False
@@ -69,6 +83,9 @@ def recovery(lines):
         out[kind] += 1
         if kind in calls:
             calls[kind].append(int(row["value"]))
+        elif partial:
+            # A missing IDR between episodes makes cross-row attribution unsafe.
+            continue
         elif kind == "IdQueued":
             anchor = rtp, us
             saw_reject = False

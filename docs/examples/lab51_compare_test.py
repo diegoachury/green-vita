@@ -48,3 +48,16 @@ class TestComparison(unittest.TestCase):
             for r in trial:
                 r["audio_queue_ms"] = 101 if tag=="B" else 80
         self.assertIn("cola de audio", compare(trials,"plc")["regressions"])
+
+    def test_trace_never_pairs_across_trimmed_time(self):
+        from inspect_recovery import recovery
+        lines = ["us,event,rtp,value", "100,IdQueued,1,0", "200000,Rejected,2,6",
+                 "// missed=0 full=true window_us=0 trace51=1 trimmed=991 episodes=3 evicted=1 marks=1 ep3=5-20:limit:cut"]
+        report = recovery(lines)
+        self.assertEqual(report["limit_kept"], 1)
+        self.assertEqual(report["episodes_cut"], 1)
+        self.assertEqual(report["Rejected"], 1)
+        self.assertNotIn("later_rtp", report)
+        self.assertNotIn("at_capacity", report)
+        lines[-1] = "// missed=0 full=false window_us=90000000"
+        self.assertEqual(recovery(lines)["later_rtp"], 1)
