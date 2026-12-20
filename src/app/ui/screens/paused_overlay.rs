@@ -113,7 +113,7 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand
                 AppState::Streaming(streaming) => streaming.pause_selected,
                 _ => 0,
             };
-            for (index, item) in menu_items(app.settings.dev_tools).into_iter().enumerate() {
+            for (index, item) in menu_items(crate::identity::LAB && app.settings.dev_tools).into_iter().enumerate() {
                 if index > 0 {
                     ui.add_space(2.0);
                 }
@@ -233,7 +233,7 @@ impl App {
         }) else {
             return Ok(());
         };
-        let items = menu_items(self.settings.dev_tools);
+        let items = menu_items(crate::identity::LAB && self.settings.dev_tools);
         match command {
             InputCommand::MoveUp => {
                 if let AppState::Streaming(streaming) = &mut self.state {

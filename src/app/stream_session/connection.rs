@@ -186,9 +186,10 @@ impl App {
     /// Lab `540p51`: the marker is there, the next session is a Balance one at
     /// home, and the decoder is set to return every picture at once.
     fn panel_requested(&self, kind: StreamKind) -> bool {
+        if !crate::identity::LAB { return false; }
         let home = matches!(kind, StreamKind::Home);
         let trial = crate::api::streaming::VideoQuality::select(home, 0, false, false, 0)
-            .with_preset(self.settings.home_preset(), home, option_env!("XHOME_LAB") == Some("1"))
+            .with_preset(self.settings.home_preset(), home, crate::identity::LAB)
             .recover_trial();
         (self.settings.low_delay_mode, self.settings.videodec_config) == (2, 2)
             && crate::pipeline::recovery::lab51::asks_for_panel(trial)
@@ -341,21 +342,21 @@ impl App {
                         self.settings.video_bitrate_kbps,
                         self.settings.xhome_auto_balance,
                         self.settings.xhome_adaptive,
-                        std::mem::take(&mut self.lab_next_kbps),
+                        if crate::identity::LAB { std::mem::take(&mut self.lab_next_kbps) } else { 0 },
                     ).with_idr_admission(
                         matches!(session.kind, StreamKind::Home),
-                        option_env!("XHOME_LAB") == Some("1"),
+                        crate::identity::LAB,
                         self.settings.xhome_idr_admission,
                     ).with_input_priority(
                         matches!(session.kind, StreamKind::Home),
-                        option_env!("XHOME_LAB") == Some("1"),
+                        crate::identity::LAB,
                         self.settings.xhome_input_priority,
                     ).with_experiments(
                         home,
-                        option_env!("XHOME_LAB") == Some("1"),
+                        crate::identity::LAB,
                         self.settings.xhome_experiments(),
                     ).with_preset(
-                        self.settings.home_preset(), home, option_env!("XHOME_LAB") == Some("1"),
+                        self.settings.home_preset(), home, crate::identity::LAB,
                     ).with_accepted_cap(accepted).with_asked_panel(session.stream.asked_panel()),
                 ) {
                     Ok(streaming) => Ok(AppState::Streaming(streaming)),

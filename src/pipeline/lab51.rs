@@ -1,7 +1,7 @@
 //! greenvita-51 Lab switches and counters. Off in every ordinary build and
 //! session: then each call is one relaxed load.
 //!
-//! The markers in ux0:data/greenvita-lab/ are read once, when a session
+//! The markers in the application data directory,  are read once, when a session
 //! starts, and only their existence counts:
 //! - `observe51.on`: the counters below. `plc51.on` and `pli51.on` need it.
 //! - `plc51.on`: conceal lost audio. `pli51.on`: defer a PLI after damage.
@@ -18,7 +18,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 
-const DIR: &str = "ux0:data/greenvita-lab";
+const DIR: &str = super::identity::data_path!("");
 
 const OBSERVE: u8 = 1;
 const PLC: u8 = 2;

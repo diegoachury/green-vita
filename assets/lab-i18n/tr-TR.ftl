@@ -1,0 +1,12 @@
+net-cap-advice = Bağlantı testi: { $mbps } Mbps, { $rtt } ms RTT — önerilen sınır: { $kbps } kbps
+net-cap-apply = Sınırı uygula
+net-cap-dismiss = Kapat
+settings-profile-default = Konsol ayarlarını korur. Profili değiştirmek için dokunun.
+settings-profile-balance = Değişken ağ. Sonraki oturumda yayını ayarlar ve görüntüyü kurtarır.
+settings-profile-extreme = Çok zayıf ağ. Sonraki oturumda akıcılığa öncelik verir.
+settings-xhome-auto = Auto Balancer · xHome (tanılama)
+settings-xhome-auto-sub = Sonraki konsol yayınından itibaren ağ yoğunluğunu ve önerilen bit hızını metrics.csv dosyasına kaydeder. Kalite değişmez.
+settings-xhome-adaptive = Auto Balancer · xHome (deneysel)
+settings-xhome-adaptive-sub = Yayının başından itibaren TWCC ile konsoldan bit hızını uyarlamasını ister. Tavan: 5000 kbps veya daha düşükse elle ayarladığınız sınır.
+settings-xhome-lab-sub = Yalnızca sonraki konsol yayınında, 60. ve 120. saniyeler arasında indirmeyi sınırlar. Kesintilere neden olabilir.
+settings-xhome-next-cap-sub = Son konsol yayınından sonra önerildi. Yalnızca bir kez, sonraki yayında kullanmak için açın. Kendi sınırınız değişmez.

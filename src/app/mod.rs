@@ -83,6 +83,7 @@ impl App {
 
     pub fn new() -> Result<Self> {
         let settings = Settings::load();
+        crate::streaming::video::metrics::enable_validation_csv(settings.validation_metrics);
         let service = Service::new(settings.locale.as_str());
 
         let mut app = Self {
@@ -108,6 +109,7 @@ impl App {
     /// is already in flight; `tick` moves finished results into
     /// `cap_advice` and resets the mailbox for the next entry.
     pub(crate) fn maybe_start_cap_probe(&mut self) {
+        if !crate::identity::LAB { return; }
         if self
             .cap_probe
             .lock()

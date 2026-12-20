@@ -1,0 +1,12 @@
+net-cap-advice = Test łącza: { $mbps } Mb/s, { $rtt } ms RTT — sugerowany limit: { $kbps } kb/s
+net-cap-apply = Zastosuj limit
+net-cap-dismiss = Odrzuć
+settings-profile-default = Zachowaj ustawienia konsoli. Dotknij, aby zmienić profil.
+settings-profile-balance = Zmienna sieć. Dostosowanie transmisji i odzyskiwanie obrazu od następnej sesji.
+settings-profile-extreme = Bardzo słaba sieć. Od następnej sesji priorytetem jest płynność.
+settings-xhome-auto = Auto Balancer · xHome (diagnostyka)
+settings-xhome-auto-sub = Od następnej transmisji z konsoli zapisuje przeciążenie i zalecaną przepływność w metrics.csv bez zmiany jakości.
+settings-xhome-adaptive = Auto Balancer · xHome (eksperymentalne)
+settings-xhome-adaptive-sub = Od początku transmisji prosi konsolę o dostosowanie bitrate przez TWCC. Pułap: 5000 kb/s lub Twój ręczny limit, jeśli jest niższy.
+settings-xhome-lab-sub = Ogranicza pobieranie tylko w następnej transmisji z konsoli, między 60. a 120. sekundą. Może powodować przerwy.
+settings-xhome-next-cap-sub = Propozycja po ostatniej transmisji z konsoli. Włącz, aby użyć jej raz, w następnej. Twój ręczny limit się nie zmieni.

@@ -18,6 +18,7 @@ pub enum Command {
 /// Renders the suggestion strip on the pre-stream list screens. Call BEFORE
 /// the screens' CentralPanel (egui panel ordering).
 pub(crate) fn show_banner(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand>) {
+    if !crate::identity::LAB { return; }
     let Some(advice) = &app.cap_advice else { return };
     if app.cap_advice_dismissed || !lowers_cap(advice.suggested_kbps, app.settings.video_bitrate_kbps) {
         return;

@@ -424,3 +424,6 @@ fn cost_on_this_host() {
     }
     lab51::force(false, false, false);
 }
+
+#[path = "../src/identity.rs"]
+mod identity;

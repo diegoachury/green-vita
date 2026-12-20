@@ -166,11 +166,20 @@ impl Profile {
         if !home {
             return self;
         }
+        if !lab_build {
+            // Do not reuse persisted Lab controls, advice, monitoring or simulation.
+            return Self {
+                preset: Preset::Balance as u8,
+                cap_kbps: Preset::Balance.ceiling(self.cap_kbps),
+                safe_recovery: true,
+                ..Self::default()
+            };
+        }
         if preset != Preset::Default {
             // New connections start clean: do not combine with the failed
             // priority, admission, arrival deadline or short press trials.
             self = Self::select(true, preset.ceiling(self.cap_kbps), true, true, self.lab_kbps);
-            self.safe_recovery = lab_build;
+            self.safe_recovery = true;
         }
         self.preset = preset as u8;
         self
@@ -246,6 +255,13 @@ mod tests {
             for (p, expected) in [(Preset::Balance, balance), (Preset::Extreme, extreme)] {
                 for lab in [true, false] {
                     let selected = start.with_preset(p, true, lab).with_accepted_cap(100);
+                    if !lab {
+                        assert_eq!(selected, Profile {
+                            preset: 2, cap_kbps: balance, safe_recovery: true, ..Profile::default()
+                        });
+                        assert!(!selected.recover_trial());
+                        continue;
+                    }
                     assert_eq!(selected.cap_kbps, expected);
                     assert!(selected.active && selected.observe);
                     assert_eq!(selected.lab_kbps, 1500);
@@ -253,6 +269,23 @@ mod tests {
                     assert!(!selected.idr_admission && !selected.input_priority);
                     assert!(!selected.arrival_deadlines && !selected.input_edges && !selected.cap_advice);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn release_ignores_default_extreme_and_stale_lab_state_but_preserves_cloud() {
+        for preset in [Preset::Default, Preset::Balance, Preset::Extreme] {
+            for (cap, expected) in [(0, 5000), (500, 500), (4500, 4500), (8000, 5000)] {
+                let home = Profile::select(true, cap, true, true, 3500)
+                    .with_preset(preset, true, false).with_asked_panel(true);
+                assert_eq!(home, Profile {
+                    cap_kbps: expected, preset: 2, safe_recovery: true, ..Profile::default()
+                });
+                let cloud = Profile::select(false, cap, false, false, 3500);
+                assert_eq!(cloud.with_preset(preset, false, false), Profile {
+                    cap_kbps: cap, ..Profile::default()
+                });
             }
         }
     }

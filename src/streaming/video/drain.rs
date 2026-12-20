@@ -227,7 +227,7 @@ impl DrainPolicy {
 }
 
 /// RAM-buffered drain log, written once at session end to
-/// `ux0:data/greenvita-lab/decoder-drain.txt` (no file I/O on the decode
+/// `the application data directory, decoder-drain.txt` (no file I/O on the decode
 /// thread during the session).
 struct DrainLog {
     started_at: Instant,
@@ -241,6 +241,7 @@ static LOG: Mutex<Option<DrainLog>> = Mutex::new(None);
 /// Starts a fresh log (flushing an unflushed previous one). Called with the
 /// metrics CSV init at session start.
 pub(crate) fn begin_session() {
+    if !crate::identity::DIAGNOSTICS { return; }
     flush();
     // A request left over from the previous session must not fire here.
     DRAIN_KEYFRAME_REQUEST.store(false, Ordering::Relaxed);
@@ -268,6 +269,7 @@ static PENDING_NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec:
 /// Logs `line` now if a session log is open, else at the next
 /// `begin_session`.
 pub(crate) fn note_session_fact(line: String) {
+    if !crate::identity::DIAGNOSTICS { return; }
     if let Ok(mut log) = LOG.lock()
         && let Some(log) = log.as_mut()
     {
@@ -283,6 +285,7 @@ pub(crate) fn note_session_fact(line: String) {
 /// Appends one line, prefixed with ms since session start. `line` is only
 /// formatted when a session log is open.
 pub(crate) fn note(line: impl FnOnce() -> String) {
+    if !crate::identity::DIAGNOSTICS { return; }
     let Ok(mut log) = LOG.lock() else { return };
     let Some(log) = log.as_mut() else { return };
     if log.lines.len() >= MAX_LOG_LINES {
@@ -295,6 +298,7 @@ pub(crate) fn note(line: impl FnOnce() -> String) {
 
 /// Writes and closes the session log. No-op without one.
 pub(crate) fn flush() {
+    if !crate::identity::DIAGNOSTICS { return; }
     let Some(log) = LOG.lock().ok().and_then(|mut log| log.take()) else {
         return;
     };
@@ -310,8 +314,8 @@ pub(crate) fn flush() {
         content.push_str(line);
         content.push('\n');
     }
-    let _ = std::fs::create_dir_all("ux0:data/greenvita-lab");
-    if let Err(error) = std::fs::write("ux0:data/greenvita-lab/decoder-drain.txt", content) {
+    let _ = std::fs::create_dir_all(crate::identity::data_path!(""));
+    if let Err(error) = std::fs::write(crate::identity::data_path!("/decoder-drain.txt"), content) {
         eprintln!("decoder drain log: write failed: {error}");
     }
 }

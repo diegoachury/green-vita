@@ -157,6 +157,8 @@ mod receiver;
 mod service;
 #[path = "../src/api/streaming/rtc/session.rs"]
 mod session;
+#[path = "../src/api/streaming/rtc/session_logs.rs"]
+mod session_logs;
 #[path = "../src/api/streaming/rtc/transport.rs"]
 mod transport;
 #[path = "../src/api/streaming/rtc/worker.rs"]
@@ -345,3 +347,6 @@ mod rtc_session_tests;
 #[cfg(test)]
 #[path = "startup_host_tests.rs"]
 mod startup_host_tests;
+
+#[path = "../src/identity.rs"]
+mod identity;

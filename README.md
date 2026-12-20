@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/brand/logo-xbox-51.svg" alt="greenvita-51" width="220">
+  <img src="assets/greenvita.png" alt="GreenVita" width="220">
 </p>
 
-<h1 align="center">greenvita-51</h1>
+<h1 align="center">GreenVita</h1>
 
 <p align="center">
   Xbox Cloud Gaming and Xbox Remote Play (home console streaming) on PlayStation Vita.
@@ -16,9 +16,20 @@
   <img alt="Xbox Cloud Gaming" src="https://img.shields.io/badge/Xbox-Cloud%20Gaming-107c10?style=for-the-badge&logo=xbox&logoColor=white">
 </p>
 
-**greenvita-51** is an experimental fork of [GreenVita](https://github.com/michalkrol/green-vita).
-It updates GreenVita Lab (`GVLAB0001`) and keeps its existing data separate from
-the upstream app. [Guía de uso y pruebas](docs/GREENVITA-LAB.md) · [Guía visual](docs/identidad.html)
+This local build is an independent fork of [GreenVita](https://github.com/michalkrol/green-vita).
+It uses the upstream title ID `GREENVITA`. **Installing it replaces the regular app.**
+Back up `ux0:data/xcloud-rust` privately and keep your previous VPK before updating.
+The session and its key can be stored together on the card. Treat both the card and
+the backup as credentials. To roll back, close the app, reinstall the previous VPK
+and restore the backup if needed. An expired session may require sign-in again.
+
+Home streaming uses Balance, with congestion feedback (TWCC), safe keyframe recovery
+and a ceiling of 5000 kbps. Lower manual limits still apply. Cloud streaming keeps
+its selected limit. This build includes no VPN.
+
+For a separate experimental installation use `make lab`. It creates
+`target/lab/greenvita-51.vpk` with title ID `GVLAB0001` and its own
+`ux0:data/greenvita-lab` folder. [Lab guide](docs/GREENVITA-LAB.md).
 
 ## Install
 
@@ -29,25 +40,25 @@ You need a homebrew-enabled PS Vita with VitaShell and a Microsoft account:
 - **Cloud:** a Game Pass subscription that includes Xbox Cloud Gaming, in a
   country where it is available.
 
-1. Build `greenvita-51.vpk` with `make vpk` from this branch or use its verified test artifact.
-2. Transfer the VPK to the Vita.
+1. Build `green-vita.vpk` with `make vpk` from this branch or use its verified test artifact.
+2. Verify with `python3 tools/check-release.py path/to/green-vita.vpk`, then transfer the VPK to the Vita. Use `--lab` for a Lab package.
 3. Install it with VitaShell.
-4. Launch greenvita-51 and complete the device-code sign-in.
+4. Launch GreenVita and complete device-code sign-in if prompted.
 
 > [!IMPORTANT]
-> Enable **Unsafe Homebrew** in HENkaku Settings. greenvita-51 needs access to the
+> Enable **Unsafe Homebrew** in HENkaku Settings. GreenVita needs access to the
 > Vita hardware video-decoder module.
 
 ## Optional network testing
 
 [Wi-Fi Turbo for PS Vita](https://github.com/juanjsebgarcia/vita-turbo-wifi) is an
-independent taiHEN plugin. Its effect on greenvita-51 has not been measured.
+independent taiHEN plugin. Its effect on GreenVita has not been measured.
 Keep the Wi-Fi configuration fixed when comparing builds. Local decoder
 overflows can also cause freezes, even with minimal packet loss.
 
 ## Settings
 
-All settings are saved in `ux0:data/greenvita-lab/settings.json`.
+All settings are saved in `ux0:data/xcloud-rust/settings.json`.
 
 ### Settings screen
 
@@ -60,49 +71,39 @@ All settings are saved in `ux0:data/greenvita-lab/settings.json`.
 | Controls | Swap bumpers and triggers (all games) | The same swap for every stream, home included. |
 | | Capture PS button | Tap = Xbox guide. Hold until the on-screen bar turns blue (0.4 s), then let go = Vita home screen; keep holding = the Vita's Quick Menu. Off (default) = the PS button behaves as usual. |
 | | Quick menu: SELECT + START / SELECT + PS | The button combo that opens the in-stream menu: hold SELECT, then press the second button (it is not sent to the game). SELECT on its own always goes to the game as View, held for as long as you hold it (scoreboards, action menus). SELECT + PS can be picked only while Capture PS button is on; with capture off, SELECT + START applies. The connecting screen shows the combo that applies and whether PS is captured. |
-| Video | Bitrate cap | Upper limit for the video stream: none, or 500-8000 kbps (Left/Right to change). **Default 5000 kbps**: the Vita's 960x544 screen gains little above it, and lower limits help when the picture breaks up on weak Wi-Fi. "None" lets the console choose (it can send more, in bursts). Next stream. |
+| Video | Bitrate cap | Applies on the next connection. Home uses the lower of 5000 kbps and your limit. None removes the limit for cloud only. |
 | | Loss repair: Auto / Off | Auto briefly holds a damaged frame (up to ~45 ms) while lost packets are resent, only when resends arrive in time on your connection; Off shows the damage and waits for a keyframe. Live. |
-| Diagnostics | Debug overlay: Off / FPS + bitrate / Full | Live statistics drawn into the picture (outlined text, no panel). The stream keeps the low-latency display path, so the numbers show what you get with the overlay off. Live. |
+| Indicators | Off / FPS, network and battery / Full | Live statistics. |
+| Quick menu | Recording | Save game video, audio and an optional indicator subtitle track to MKV in `ux0:data/xcloud-rust/recordings`. Stop before closing the app. |
 
-### Advanced settings (settings.json only)
+### Advanced settings
 
-greenvita-51 writes the file on every start with every key present (empty ones
-as `null`), so to use an advanced setting you only replace its value, e.g.
-`"region_bypass_ip": null` becomes `"region_bypass_ip": "203.0.113.7"` (keep
-the quotes). Edit it over FTP while greenvita-51 is closed. If the app cannot
-read the file, it keeps it as `settings.invalid.json` and starts with
-defaults. Keys left over from older versions are ignored, but a
-mistyped value (e.g. `"twcc_feedback": "Autto"`) also counts as unreadable:
-fix it in `settings.invalid.json` and copy it back.
+Edit `settings.json` only while the application is closed. Back it up first.
+Unreadable files are kept as `settings.invalid.json`. Lab-only keys are ignored.
 
 | Key | Default | What it does |
 |---|---|---|
-| `region_bypass_ip` | `null` | **xCloud region bypass.** A public IPv4/IPv6 address in a country where xCloud is available, e.g. `"203.0.113.7"`. The xCloud sign-in sends it as `X-Forwarded-For`, so xCloud serves you as if you were there. Home streaming never uses it. Applies at the next app start; `null` = off. **At your own risk**: the same risks as a VPN for xCloud, including breaking Microsoft's terms of use. If the cloud catalogue stays empty, the address was not accepted. |
 | `home_console_ip` | `null` | LAN IPv4 of your console, e.g. `"192.168.0.123"`. Home streams connect to it directly instead of through your router. |
-| `twcc_feedback` | `"Auto"` | Congestion feedback to the sender: `Auto` (on for cloud, off for home), `On`, `Off`. Next stream. |
+| `twcc_feedback` | `"Auto"` | Cloud uses Auto (enabled), On or Off. Home always enables feedback. |
 | `direct_present` | `true` | Low-latency display (decodes straight into the screen buffer). The debug overlay is drawn into the frames on this path too. |
 | `decoder_drain` | `1` | Restarts the hardware decoder before a keyframe when it holds extra pictures, so latency the decoder built up does not stay. `0` = off. |
 | `low_delay_mode` | `2` | Decoder low-delay mode. `2` = the hardware decoder hands out each picture as soon as it is decoded instead of holding 5 back: about 72 ms less delay (measured). `-1` = off (the decoder's normal 5-picture hold). `4` is partial, `6` behaves like `2`. Needs `videodec_config` `2`. Next stream start. See [docs/DECODER-LOW-DELAY.md](docs/DECODER-LOW-DELAY.md). |
 | `videodec_config` | `2` | Puts the decoder in the mode that accepts `low_delay_mode`; leave at `2`. `-1` = not called. Next stream start. |
 | `burst_queue` | `0` | `1` = absorb bursts with a deeper decode queue instead of skipping ahead. |
-| `dev_tools` | `false` | Shows the latency tools: the in-stream "Latency test" probe (result in `metrics.csv`) and the Settings latency-test square (for filming the Vita next to the TV). |
-| `latency_test_mode` | `false` | The latency-test square; needs `dev_tools`. |
-| `probe_button` | `0` | Button the latency probe presses: `0` = Xbox button, `1` = Menu. |
+| `validation_metrics` | `false` | Opt in to numeric session measurements. |
 
 ## Diagnostics
 
-During a stream a HUD line shows fps, decode/drop counters and handshake
-state (see [docs/HUD-REFERENCE.md](docs/HUD-REFERENCE.md)). Each session
-writes the latest session at one row per second to `ux0:data/greenvita-lab/metrics.csv`
-([docs/METRICS-CSV-REFERENCE.md](docs/METRICS-CSV-REFERENCE.md)).
-Streaming design notes: [docs/DESIGN-NOTES.md](docs/DESIGN-NOTES.md).
-
+Diagnostic traces are off by default. Set `"validation_metrics": true` for a
+local comparison. Close the stream normally to save `ux0:data/xcloud-rust/metrics.csv`.
+Up to three previous sessions are retained. Remove the key to disable future collection.
+Keep existing data private, especially files from earlier versions.
 
 ## Build
 
 ### 1. Install VitaSDK
 
-greenvita-51 follows the official [VitaSDK/VDPM setup](https://github.com/vitasdk/vdpm).
+GreenVita follows the official [VitaSDK/VDPM setup](https://github.com/vitasdk/vdpm).
 On Arch Linux, install the host tools first:
 
 ```sh
@@ -148,7 +149,7 @@ for its complete command reference.
 
 ### 3. Build the VPK
 
-From the greenvita-51 repository:
+From the GreenVita repository:
 
 ```sh
 make vpk
@@ -157,7 +158,7 @@ make vpk
 The Makefile supplies the required Vita Rust flags. The resulting package is:
 
 ```text
-target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
+target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
 ```
 
 <details>
@@ -193,7 +194,7 @@ leave its FTP server running.
 make upload-vpk VITA_IP=192.168.0.103
 ```
 
-This uploads the package to `ux0:/data/greenvita-51.vpk`; it does not install it.
+This uploads the package to `ux0:/data/green-vita.vpk`; it does not install it.
 Open VitaShell and install that file once. To choose another upload directory:
 
 ```sh
@@ -239,9 +240,9 @@ The destination directory must already exist. Install the VPK before using
 - [VitaSDK](https://vitasdk.org/) and the
   [vita-rust](https://github.com/vita-rust) ecosystem
 
-greenvita-51 is an independent homebrew project and is not affiliated with or
+GreenVita is an independent homebrew project and is not affiliated with or
 endorsed by Microsoft, Xbox, Sony, or PlayStation.
 
 ## License
 
-greenvita-51 is licensed under the [Mozilla Public License 2.0](LICENSE).
+GreenVita is licensed under the [Mozilla Public License 2.0](LICENSE).

@@ -7,6 +7,11 @@
 //! - episodes (`lab51::enabled()`): a ring of segments. Trouble freezes the
 //!   segments around it, so a later incident cannot run out of room, and the
 //!   newest seconds are always kept. Rare marks have a ring of their own.
+#[cfg(test)]
+#[path = "../identity.rs"]
+mod identity;
+#[cfg(not(test))]
+use crate::identity;
 use std::io::{self, Write};
 use std::sync::{
     Mutex,
@@ -785,7 +790,7 @@ pub(crate) fn flush() {
     let Some((mut trace, missed)) = finish(repair::clock_us(Instant::now())) else {
         return;
     };
-    let path = "ux0:data/greenvita-lab/recovery.csv";
+    let path = identity::data_path!("/recovery.csv");
     if let Err(e) =
         std::fs::File::create(path).and_then(|f| export(io::BufWriter::new(f), &mut trace, missed))
     {

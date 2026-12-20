@@ -56,6 +56,8 @@ jobs:
           set -euo pipefail
           export GIT_SHA="${GITHUB_SHA:0:7}-$VARIANT"
           export BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          python3 tools/stage-lab.py lab-build
+          cd lab-build
           grep -q '^title_id = "GVLAB0001"' Cargo.toml
           case "$VARIANT" in
             thin-lto)
@@ -71,14 +73,15 @@ jobs:
             grep -F 'Lab: scalar PNG checksum' /tmp/build.log
             grep -F 'Lab: main executable' /tmp/build.log
           fi
+          python3 ../tools/check-release.py --lab target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
           cd target/armv7-sony-vita-newlibeabihf/release
           sha256sum greenvita-51.vpk > greenvita-51.vpk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: compiler-${{ matrix.variant }}-${{ github.run_id }}
           path: |
-            target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
-            target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk.sha256
+            lab-build/target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
+            lab-build/target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk.sha256
           retention-days: 1
           if-no-files-found: error
   test:
@@ -123,18 +126,18 @@ jobs:
           export GIT_SHA="${GITHUB_SHA:0:7}"
           export BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           # Keep test builds separate from the installed release and its user data.
-          grep -q '^title_name = "greenvita-51"' Cargo.toml
+          python3 tools/stage-lab.py lab-build
+          cd lab-build
           grep -q '^title_id = "GVLAB0001"' Cargo.toml
-          grep -q 'ux0:data/greenvita-lab/recordings' src/pipeline/recording.rs
-          if grep -r -F 'ux0:data/xcloud-rust' src; then exit 1; fi
           cargo vita build vpk --release
+          python3 ../tools/check-release.py --lab target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
           cd target/armv7-sony-vita-newlibeabihf/release
           sha256sum greenvita-51.vpk > greenvita-51.vpk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: xhome-test-${{ github.run_id }}
           path: |
-            target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
-            target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk.sha256
+            lab-build/target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
+            lab-build/target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk.sha256
           if-no-files-found: error
           retention-days: 1

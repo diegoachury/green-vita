@@ -13,13 +13,18 @@
 //! The file is written once, by the RTC worker thread when its session is over.
 //!
 //! Host test: rustc --edition=2024 --test src/pipeline/startup.rs
+#[cfg(test)]
+#[path = "../identity.rs"]
+mod identity;
+#[cfg(not(test))]
+use crate::identity;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-const FOLDER: &str = "ux0:data/greenvita-lab";
-pub(crate) const FILE: &str = "ux0:data/greenvita-lab/startup.txt";
+const FOLDER: &str = identity::data_path!("");
+pub(crate) const FILE: &str = identity::data_path!("/startup.txt");
 /// Attempts kept in the file, the newest last.
 const KEPT: usize = 8;
 /// A larger file is not ours: start over.

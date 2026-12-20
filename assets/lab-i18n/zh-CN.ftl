@@ -1,0 +1,12 @@
+net-cap-advice = 网络检测：{ $mbps } Mbps，RTT { $rtt } ms — 建议上限：{ $kbps } kbps
+net-cap-apply = 应用上限
+net-cap-dismiss = 关闭
+settings-profile-default = 保留主机设置。点击切换模式。
+settings-profile-balance = 网络不稳定。下次连接时自动调整传输并恢复画面。
+settings-profile-extreme = 网络很弱。下次连接时优先保证画面流畅，降低画质。
+settings-xhome-auto = Auto Balancer · xHome (诊断)
+settings-xhome-auto-sub = 从下次主机串流开始，将网络拥塞和建议码率记录到 metrics.csv。不会改变画质。
+settings-xhome-adaptive = Auto Balancer · xHome (实验性)
+settings-xhome-adaptive-sub = 从串流开始时通过 TWCC 请求主机调整码率。上限为 5000 kbps；如果手动上限更低，则以手动上限为准。
+settings-xhome-lab-sub = 仅在下次主机串流的第 60 至 120 秒限制下载速度。可能导致中断。
+settings-xhome-next-cap-sub = 根据上次主机串流给出的建议。开启后仅在下次主机串流中使用一次。您的手动上限不会改变。

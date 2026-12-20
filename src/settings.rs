@@ -1,13 +1,13 @@
-//! User-editable settings, persisted to `ux0:data/greenvita-lab/settings.json` on each change.
+//! User-editable settings, persisted to `the application data directory, settings.json` on each change.
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-const SETTINGS_DIR: &str = "ux0:data/greenvita-lab";
-const SETTINGS_PATH: &str = "ux0:data/greenvita-lab/settings.json";
+const SETTINGS_DIR: &str = crate::identity::data_path!("");
+const SETTINGS_PATH: &str = crate::identity::data_path!("/settings.json");
 /// Where an unparsable settings.json is kept before defaults are written.
-const SETTINGS_INVALID_PATH: &str = "ux0:data/greenvita-lab/settings.invalid.json";
+const SETTINGS_INVALID_PATH: &str = crate::identity::data_path!("/settings.invalid.json");
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Locale {
@@ -196,23 +196,32 @@ pub struct Settings {
     #[serde(deserialize_with = "bitrate_or_default")]
     pub video_bitrate_kbps: u32,
     /// Observe xHome conditions without modifying the current stream.
+    #[cfg_attr(not(greenvita_lab), serde(skip))]
     pub xhome_auto_balance: bool,
     /// A missing name preserves the user's previous settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(not(greenvita_lab), serde(skip))]
     pub xhome_preset: Option<String>,
     #[serde(default)]
+    #[cfg_attr(not(greenvita_lab), serde(skip))]
     pub xhome_adaptive: bool,
     /// Independent Lab experiment. Never implied by monitoring or TWCC.
+    #[cfg_attr(not(greenvita_lab), serde(skip))]
     pub xhome_idr_admission: bool,
     /// xHome Lab only. Check for new input during long receive bursts.
+    #[cfg_attr(not(greenvita_lab), serde(skip))]
     pub xhome_input_priority: bool,
     /// xHome Lab only. Keep waiting until the decoder really takes an IDR.
+    #[cfg_attr(not(greenvita_lab), serde(skip))]
     pub xhome_safe_recovery: bool,
     /// xHome Lab only. Repair deadlines follow packet arrival, not processing.
+    #[cfg_attr(not(greenvita_lab), serde(skip))]
     pub xhome_arrival_deadlines: bool,
     /// xHome Lab only. Send short button presses that a newer sample replaced.
+    #[cfg_attr(not(greenvita_lab), serde(skip))]
     pub xhome_input_edges: bool,
     /// xHome Lab only. Offer a lower bitrate cap for the next connection.
+    #[cfg_attr(not(greenvita_lab), serde(skip))]
     pub xhome_cap_advice: bool,
     /// Shows internal stream/session state on the `Streaming` screen. Off by default.
     pub stream_debug_mode: StreamDebugMode,
@@ -270,6 +279,9 @@ pub struct Settings {
     /// (result goes to metrics.csv only) and the Settings latency-test
     /// square. Default off.
     pub dev_tools: bool,
+    /// Private performance comparison. Off by default, numerical CSV only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub validation_metrics: bool,
     /// Capture the PS button while streaming (tap = Xbox guide, hold =
     /// Vita menu passthrough); experimental.
     pub ps_button_capture: bool,
@@ -312,10 +324,14 @@ impl Default for GameProfile {
 
 impl Settings {
     pub fn home_preset(&self) -> crate::pipeline::xhome::Preset {
-        crate::pipeline::xhome::Preset::read(self.xhome_preset.as_deref())
+        use crate::pipeline::xhome::Preset;
+        if crate::identity::LAB { Preset::read(self.xhome_preset.as_deref()) } else { Preset::Balance }
     }
 
     pub fn feedback_enabled(&self, cloud: bool) -> bool {
+        if !cloud && !crate::identity::LAB {
+            return true;
+        }
         self.twcc_feedback.enabled(cloud || self.xhome_adaptive
             || self.home_preset() != crate::pipeline::xhome::Preset::Default)
     }
@@ -362,6 +378,7 @@ impl Default for Settings {
             swap_shoulders_and_triggers: false,
             latency_test_mode: false,
             dev_tools: false,
+            validation_metrics: false,
             ps_button_capture: false,
             menu_shortcut: MenuShortcut::default(),
             region_bypass_ip: None,
@@ -385,7 +402,7 @@ impl Settings {
     /// The latency-test square is shown only with `dev_tools` on, so a key
     /// left on in settings.json cannot get stuck without a settings row.
     pub fn latency_test_active(&self) -> bool {
-        self.dev_tools && self.latency_test_mode
+        crate::identity::LAB && self.dev_tools && self.latency_test_mode
     }
 
     pub fn active_region_bypass_ip(&self) -> Option<String> {
@@ -505,6 +522,7 @@ mod region_bypass_tests {
     }
 
     #[test]
+    #[cfg(greenvita_lab)]
     fn each_lab_experiment_has_its_own_key() {
         use crate::pipeline::xhome::Experiments;
         let read = |json: &str| {
@@ -543,6 +561,7 @@ mod region_bypass_tests {
     }
 
     #[test]
+    #[cfg(greenvita_lab)]
     fn profile_selection_is_persistent_and_cloud_is_unchanged() {
         use crate::pipeline::xhome::Preset;
         for p in [Preset::Default, Preset::Balance, Preset::Extreme] {
@@ -562,6 +581,32 @@ mod region_bypass_tests {
         let old: Settings = serde_json::from_str(r#"{"xhome_adaptive":true}"#).unwrap();
         assert_eq!(old.home_preset(), Preset::Default);
         assert!(old.feedback_enabled(false));
+    }
+
+    #[test]
+    #[cfg(not(greenvita_lab))]
+    fn retail_migration_preserves_choices_and_ignores_experimental_keys() {
+        use crate::pipeline::xhome::Preset;
+        for old in [r#"{}"#, r#"{"xhome_preset":"Extreme","xhome_adaptive":true,
+            "xhome_input_priority":true,"xhome_cap_advice":true,"xhome_auto_balance":"stale"}"#] {
+            let s: Settings = serde_json::from_str(old).unwrap();
+            assert_eq!(s.home_preset(), Preset::Balance);
+            assert!(!s.xhome_input_priority && !s.xhome_adaptive && !s.xhome_cap_advice);
+            assert!(!serde_json::to_string(&s).unwrap().contains("xhome_"));
+        }
+        let mut s = Settings::default();
+        s.locale = Locale::EsEs;
+        s.home_console_ip = Some("192.0.2.3".into());
+        s.ps_button_capture = true;
+        s.set_swap_shoulders_and_triggers("game".into(), true);
+        s.video_bitrate_kbps = 8000;
+        s.twcc_feedback = TwccFeedback::Off;
+        let s: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(s.feedback_enabled(false) && !s.feedback_enabled(true));
+        assert_eq!(s.locale, Locale::EsEs);
+        assert_eq!(s.home_console_ip.as_deref(), Some("192.0.2.3"));
+        assert!(s.ps_button_capture && s.game_profile("game").unwrap().swap_shoulders_and_triggers);
+        assert_eq!(s.video_bitrate_kbps, 8000);
     }
 
     #[test]

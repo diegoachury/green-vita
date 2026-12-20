@@ -75,6 +75,7 @@ struct SampledGamepadFrame {
 }
 
 pub struct RtcWorker {
+    logs: super::session_logs::Owner,
     commands_tx: SyncSender<RtcWorkerCommand>,
     pub(crate) events_rx: Receiver<RtcWorkerEvent>,
     pub(crate) audio_rx: Receiver<Vec<Bytes>>,
@@ -106,6 +107,7 @@ impl RtcWorker {
         let worker_direct_video_output = Arc::clone(&direct_video_output);
         let startup = provider.startup();
         let worker_startup = startup.clone();
+        let logs = super::session_logs::Owner::claim();
 
         std::thread::Builder::new()
             .name("green-vita-rtc".to_owned())
@@ -121,6 +123,7 @@ impl RtcWorker {
                         worker_gamepad_pulses,
                         worker_input_edges,
                         worker_direct_video_output,
+                        logs,
                     )
                 })) {
                     Ok(Ok(())) => {}
@@ -150,11 +153,12 @@ impl RtcWorker {
                         );
                     }
                 }
-                crate::streaming::video::metrics::flush_csv_log();
+                logs.finish(crate::streaming::video::metrics::flush_csv_log);
             })
             .context("failed to spawn RTC worker thread")?;
 
         Ok(Self {
+            logs,
             commands_tx,
             events_rx,
             audio_rx,
@@ -218,7 +222,7 @@ impl Drop for RtcWorker {
         eprintln!("rtc worker: handle dropped, sending Stop (TODO 16a breadcrumb)");
         // Flush the RAM-buffered metrics CSV log to ux0: at session end.
         // This is the ONLY ux0: write path; no filesystem I/O during the session.
-        crate::streaming::video::metrics::flush_csv_log();
+        self.logs.finish(crate::streaming::video::metrics::flush_csv_log);
         // The worker saves it: it may still be busy negotiating.
         self.startup.end(End::AppStop);
         send_lossy(&self.commands_tx, RtcWorkerCommand::Stop);
@@ -235,6 +239,7 @@ fn run_worker_thread<P: RtcWorkerProvider>(
     gamepad_pulses: Arc<Mutex<VecDeque<GamepadFrame>>>,
     input_edges: Arc<AtomicBool>,
     direct_video_output: Arc<DirectVideoOutput>,
+    logs: super::session_logs::Owner,
 ) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -249,7 +254,7 @@ fn run_worker_thread<P: RtcWorkerProvider>(
         let edges_on = config.quality.input_edges;
         input_edges.store(edges_on, Ordering::Relaxed);
         startup.stage(Stage::Socket);
-        let mut session = RtcSession::new(peer, backend, config, direct_video_output).await?;
+        let mut session = RtcSession::new(peer, backend, config, direct_video_output, logs).await?;
 
         startup.stage(Stage::Offer);
         let offer = session.create_offer()?;
@@ -632,6 +637,7 @@ pub(super) fn detached_for_test(startup: Startup) -> (RtcWorker, SyncSender<RtcW
     let (events_tx, events_rx) = sync_channel(8);
     let (_, audio_rx) = sync_channel(1);
     let handle = RtcWorker {
+        logs: super::session_logs::Owner::claim(),
         commands_tx,
         events_rx,
         audio_rx,
@@ -658,6 +664,7 @@ pub(super) fn run_for_test<B: super::session::RtcSessionBackend>(
     let (events_tx, events_rx) = sync_channel(8);
     let (audio_tx, audio_rx) = sync_channel(8);
     let handle = RtcWorker {
+        logs: super::session_logs::Owner::claim(),
         commands_tx,
         events_rx,
         audio_rx,

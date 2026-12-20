@@ -10,7 +10,7 @@
 //! writing the decoded frame straight into the framebuffer.
 //!
 //! Diagnostics: every call increments OK or FALLBACK (with a reason), and a
-//! small report is written to `ux0:data/greenvita-lab/direct-present.txt` every
+//! small report is written to `the application data directory, direct-present.txt` every
 //! 5 s so the FTP pull confirms the direct path is actually firing. Set
 //! `STRICT` to true to disable the fallback (a fallback then skips present,
 //! leaving the last frame on screen -- a deliberate, visible signal).
@@ -48,6 +48,7 @@ static FALLBACK: AtomicU64 = AtomicU64::new(0);
 static LAST_REPORT_MS: AtomicU64 = AtomicU64::new(0);
 
 fn report(ok: u64, fallback: u64, reason: &str) {
+    if !crate::identity::DIAGNOSTICS { return; }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -56,9 +57,9 @@ fn report(ok: u64, fallback: u64, reason: &str) {
         return;
     }
     LAST_REPORT_MS.store(now, Ordering::Relaxed);
-    let _ = std::fs::create_dir_all("ux0:data/greenvita-lab");
+    let _ = std::fs::create_dir_all(crate::identity::data_path!(""));
     let _ = std::fs::write(
-        "ux0:data/greenvita-lab/direct-present.txt",
+        crate::identity::data_path!("/direct-present.txt"),
         format!("ok={ok} fallback={fallback} last_reason={reason}\n"),
     );
 }

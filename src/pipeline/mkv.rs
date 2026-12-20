@@ -18,6 +18,11 @@
 //!   recording can go on. After any other error the file may end in a partial
 //!   block, so later frames are refused: stop and call `finish`.
 
+#[cfg(test)]
+#[path = "../identity.rs"]
+mod identity;
+#[cfg(not(test))]
+use crate::identity;
 use std::io::{Error, ErrorKind, Result, Write};
 
 const MAX_FRAME: usize = 4 << 20;
@@ -331,8 +336,8 @@ fn write_header(out: &mut Vec<u8>, width: u32, height: u32, avcc: &[u8]) {
     out.extend_from_slice(&UNKNOWN_SIZE);
     put_master(out, INFO, |out| {
         put_uint(out, TIMESTAMP_SCALE, 1_000_000); // block times in ms
-        put_bytes(out, MUXING_APP, b"greenvita-51");
-        put_bytes(out, WRITING_APP, b"greenvita-51");
+        put_bytes(out, MUXING_APP, identity::NAME.as_bytes());
+        put_bytes(out, WRITING_APP, identity::NAME.as_bytes());
     });
     put_master(out, TRACKS, |out| {
         put_master(out, TRACK_ENTRY, |out| {

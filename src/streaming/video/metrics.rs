@@ -263,12 +263,23 @@ fn presented_us(us: u64) {
 pub(crate) static METRICS_CSV_LOG: LazyLock<Mutex<Option<crate::streaming::video::metrics_log::MetricsCsvLog>>> =
     LazyLock::new(|| Mutex::new(None));
 
+static VALIDATION_CSV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn enable_validation_csv(enabled: bool) {
+    VALIDATION_CSV.store(enabled, Ordering::Relaxed);
+}
+
+fn log_enabled() -> bool {
+    crate::identity::DIAGNOSTICS || VALIDATION_CSV.load(Ordering::Relaxed)
+}
+
 /// Initialize the RAM-buffered CSV log for a new streaming session.
 /// Sets the global static to a freshly opened log (header-on-open semantics).
 /// Called once from RtcSession::new so the first CSV rows cannot report
 /// the previous session's values.
 /// Returns the log's time zero, for the recovery trace to share.
 pub(crate) fn init_csv_log() -> std::time::Instant {
+    if !log_enabled() { return std::time::Instant::now(); }
     // Flush any previous session's log that never got flushed, then replace with a fresh log.
     if let Some(old) = METRICS_CSV_LOG.lock().unwrap().take() {
         old.flush();
@@ -336,6 +347,7 @@ pub fn video_performance_summary() -> String {
     /// Called from RtcWorker::drop after session teardown; no filesystem I/O during session.
     /// Sets the global log to None after flush so a new session starts clean.
     pub(crate) fn flush_csv_log() {
+        if !log_enabled() { return; }
         if crate::pipeline::recovery::lab51::enabled() {
             // A freeze that never ended has no later row, so the trace closes
             // with it. Before the other files: writing them would look like one.

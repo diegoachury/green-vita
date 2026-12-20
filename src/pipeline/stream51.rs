@@ -1,5 +1,5 @@
 //! greenvita-51 Lab: one small report per home Balance session, in a file of its own,
-//! `ux0:data/greenvita-lab/stream51.txt`. It says which trial ran, what was
+//! `the application data directory, stream51.txt`. It says which trial ran, what was
 //! asked of the console and what the received SPS really declares. The CSV keeps
 //! its columns: there `enc_width` and `enc_height` read 1280 and 720 until the
 //! first SPS, so only this report tells a real 720p from that initial value.
@@ -12,8 +12,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
 use std::time::Instant;
 
-const DIR: &str = "ux0:data/greenvita-lab";
-const FILE: &str = "ux0:data/greenvita-lab/stream51.txt";
+const DIR: &str = super::identity::data_path!("");
+const FILE: &str = super::identity::data_path!("/stream51.txt");
 
 macro_rules! counts {
     ($($key:ident $name:literal,)*) => {

@@ -126,20 +126,21 @@ impl Drop for StreamingPowerGuard {
 }
 
 /// B2 (2026-12-13): record one thread-pin result in
-/// `ux0:data/greenvita-lab/affinity.txt` so the placement can be verified with an
+/// `the application data directory, affinity.txt` so the placement can be verified with an
 /// FTP pull (the eprintln! output is not visible on device). `first` truncates
 /// the file (main thread, app start); every later pin appends a line.
 pub(crate) fn note_thread_pin(thread: &str, mask: u32, result: i32, first: bool) {
+    if !crate::identity::DIAGNOSTICS { return; }
     #[cfg(target_os = "vita")]
     {
         use std::io::Write;
-        let _ = std::fs::create_dir_all("ux0:data/greenvita-lab");
+        let _ = std::fs::create_dir_all(crate::identity::data_path!(""));
         let file = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
             .append(!first)
             .truncate(first)
-            .open("ux0:data/greenvita-lab/affinity.txt");
+            .open(crate::identity::data_path!("/affinity.txt"));
         if let Ok(mut file) = file {
             let _ = writeln!(file, "{thread} mask={mask:#x} result={result:#x}");
         }

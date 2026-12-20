@@ -83,3 +83,6 @@ fn trace_cost() {
     println!("contended_missed,{missed}");
     start(false, false);
 }
+
+#[path = "../src/identity.rs"]
+mod identity;

@@ -82,3 +82,6 @@ fn wifi_video_payload_per_second() {
         println!("above {kbps} kbps: {over}/{n} seconds");
     }
 }
+
+#[path = "../src/identity.rs"]
+mod identity;

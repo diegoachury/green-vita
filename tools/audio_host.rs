@@ -732,3 +732,6 @@ fn main() {
     }
     eprintln!("PASS");
 }
+
+#[path = "../src/identity.rs"]
+mod identity;

@@ -114,13 +114,13 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
         app.settings.menu_combo(),
         app.settings.ps_button_capture,
     ));
-    let preset = app.settings.home_preset();
-    rows.push(SettingsRow::Preset(preset));
-    if preset == Preset::Default {
-        rows.push(SettingsRow::Adaptive(app.settings.xhome_adaptive));
-        rows.push(SettingsRow::AutoBalance(app.settings.xhome_auto_balance && !app.settings.xhome_adaptive));
-    }
-    if option_env!("XHOME_LAB") == Some("1") {
+    if crate::identity::LAB {
+        let preset = app.settings.home_preset();
+        rows.push(SettingsRow::Preset(preset));
+        if preset == Preset::Default {
+            rows.push(SettingsRow::Adaptive(app.settings.xhome_adaptive));
+            rows.push(SettingsRow::AutoBalance(app.settings.xhome_auto_balance && !app.settings.xhome_adaptive));
+        }
         rows.push(SettingsRow::Lab(app.lab_next_kbps));
         if preset == Preset::Default && app.settings.xhome_cap_advice
             && let Some(kbps) = crate::pipeline::next_cap::offer()
@@ -131,7 +131,7 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
     rows.push(SettingsRow::VideoBitrateCap(app.settings.video_bitrate_kbps));
     rows.push(SettingsRow::RepairWindow(app.settings.repair_window));
     rows.push(SettingsRow::StreamDebug(app.settings.stream_debug_mode));
-    if app.settings.dev_tools {
+    if crate::identity::LAB && app.settings.dev_tools {
         rows.push(SettingsRow::LatencyTest(app.settings.latency_test_mode));
     }
     rows.push(SettingsRow::Back);
@@ -444,7 +444,8 @@ fn about(ui: &mut egui::Ui, theme: Theme, i18n: &I18n, app: &App) {
         ui,
         theme,
         format!(
-            "greenvita-51  v{}  |  {}  |  {}",
+            "{}  v{}  |  {}  |  {}",
+            crate::identity::NAME,
             APP_VERSION,
             &GIT_COMMIT[..8.min(GIT_COMMIT.len())],
             BUILD_TIMESTAMP

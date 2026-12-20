@@ -184,12 +184,13 @@ fn finish(p: &mut Probe) {
     eprint!("latency probe: {line}");
     #[cfg(target_os = "vita")]
     {
+        if !crate::identity::DIAGNOSTICS { return; }
         use std::io::Write;
-        let _ = std::fs::create_dir_all("ux0:data/greenvita-lab");
+        let _ = std::fs::create_dir_all(crate::identity::data_path!(""));
         if let Ok(mut f) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open("ux0:data/greenvita-lab/latency-probe.txt")
+            .open(crate::identity::data_path!("/latency-probe.txt"))
         {
             let _ = f.write_all(line.as_bytes());
         }

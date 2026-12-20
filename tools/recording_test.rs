@@ -7,3 +7,6 @@ mod pipeline { pub(crate) use crate::dashboard; }
 mod mkv;
 #[path = "../src/pipeline/recording.rs"]
 mod recording;
+
+#[path = "../src/identity.rs"]
+mod identity;

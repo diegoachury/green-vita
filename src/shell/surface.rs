@@ -33,7 +33,7 @@ pub struct VitaSurface {
 impl VitaSurface {
     pub fn new(video: &sdl2::VideoSubsystem) -> Result<Self> {
         let window = video
-            .window("greenvita-51", WIDTH, HEIGHT)
+            .window(crate::identity::NAME, WIDTH, HEIGHT)
             .position_centered()
             .build()
             .context("failed to create SDL Vita window")?;

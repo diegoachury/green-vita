@@ -110,9 +110,11 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         backend: B,
         config: RtcSessionConfig,
         direct_output: Arc<DirectVideoOutput>,
+        logs: super::session_logs::Owner,
     ) -> Result<Self> {
         let transport =
             RtcTransport::bind(&mut peer, config.stun_server, config.route_probe, config.quality.lab_kbps, &config.startup).await?;
+        let _guard = logs.enter().context("RTC session superseded during socket setup")?;
         Self::with_transport(peer, transport, backend, config, direct_output)
     }
 

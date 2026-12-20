@@ -31,3 +31,6 @@ mod pipeline {
     }
     pub(crate) use crate::{recovery, xhome};
 }
+
+#[path = "../src/identity.rs"]
+mod identity;

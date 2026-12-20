@@ -2,10 +2,19 @@
 
 use vita_newlib_shims as _;
 
+// Device logs can be forwarded by debugging tools. Never emit app traces
+// from the public package, including raw network and authentication errors.
+macro_rules! eprintln {
+    ($($arg:tt)*) => { if crate::identity::LAB { std::eprintln!($($arg)*) } };
+}
+macro_rules! eprint {
+    ($($arg:tt)*) => { if crate::identity::LAB { std::eprint!($($arg)*) } };
+}
 mod api;
 mod api_xbox;
 mod app;
 mod i18n;
+mod identity;
 mod input;
 mod jobs;
 mod latency_test;  // <-- added
@@ -70,7 +79,7 @@ fn main() -> anyhow::Result<()> {
     // Raise clocks / enable wireless mode for the whole app lifetime; restored on exit.
     let _streaming_power = shell::power::engage();
     srtp_probe::run_once(
-        std::path::Path::new("ux0:data/greenvita-lab"),
+        std::path::Path::new(crate::identity::data_path!("")),
         option_env!("XHOME_LAB") == Some("1"),
     );
     // PS-button watchdog thread only — shell-util init is lazy (first

@@ -460,9 +460,9 @@ impl VideoReceiver {
         // Passive SR sensor (ungated): one get_stats probe per interval until
         // the first SR; after each window reset, one probe refreshes the count.
         // B3 (2026-12-13): record the negotiated SRTP cipher once per process
-        // (ux0:data/greenvita-lab/srtp.txt), so the profile preference in
+        // (the application data directory, srtp.txt), so the profile preference in
         // peer.rs is verifiable by FTP pull.
-        if !SRTP_CIPHER_RECORDED.load(Ordering::Relaxed) {
+        if crate::identity::DIAGNOSTICS && !SRTP_CIPHER_RECORDED.load(Ordering::Relaxed) {
             let stats = peer.get_stats(now, rtc::statistics::StatsSelector::None);
             if let Some(cipher) = stats
                 .transport()
@@ -473,8 +473,8 @@ impl VideoReceiver {
                 eprintln!("SRTP cipher: {cipher}");
                 #[cfg(target_os = "vita")]
                 {
-                    let _ = std::fs::create_dir_all("ux0:data/greenvita-lab");
-                    let _ = std::fs::write("ux0:data/greenvita-lab/srtp.txt", format!("{cipher}\n"));
+                    let _ = std::fs::create_dir_all(crate::identity::data_path!(""));
+                    let _ = std::fs::write(crate::identity::data_path!("/srtp.txt"), format!("{cipher}\n"));
                 }
             }
         }

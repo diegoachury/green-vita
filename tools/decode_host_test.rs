@@ -475,3 +475,6 @@ fn vsync51_hands_over_for_the_blank_and_never_skips_a_decode() {
     lab51::force(false, false, false);
     (DECODER_PRESENTS.store(false, SeqCst), NOW_WORKS.store(true, SeqCst), BLANK_WORKS.store(true, SeqCst));
 }
+
+#[path = "../src/identity.rs"]
+mod identity;

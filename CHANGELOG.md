@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.48 (local build)
+
+- Home streaming uses Balance with TWCC, safe recovery and up to 5000 kbps.
+  Lower limits are respected. Cloud keeps its own bitrate policy.
+- The regular package updates GREENVITA and shares its existing sign-in and settings.
+  Lab stays separate. Lab-only controls and file switches are disabled in the regular build.
+- The quick menu includes local MKV recording. Session metrics are optional and
+  rotate across four files. A previous connection cannot close a newer session log.
+- No VPN is included. This build has not passed the full stability criteria.
+  In three paired runs the release candidate had two pauses of at least 250 ms
+  versus one for 0.5.47.
+
 ## 0.5.47
 
 SELECT reaches your games again, the quick menu moves to a button combo,

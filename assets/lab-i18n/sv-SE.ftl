@@ -1,0 +1,12 @@
+net-cap-advice = Nätverkstest: { $mbps } Mbit/s, { $rtt } ms RTT — föreslagen gräns: { $kbps } kbit/s
+net-cap-apply = Använd gräns
+net-cap-dismiss = Stäng
+settings-profile-default = Behåll konsolens inställningar. Tryck för att byta profil.
+settings-profile-balance = Ojämnt nätverk. Anpassar strömmen och återställer bilden från nästa session.
+settings-profile-extreme = Mycket svagt nätverk. Prioriterar jämnt bildflöde från nästa session.
+settings-xhome-auto = Auto Balancer · xHome (diagnostik)
+settings-xhome-auto-sub = Loggar nätbelastning och föreslagen bithastighet i metrics.csv från nästa konsolström. Kvaliteten ändras inte.
+settings-xhome-adaptive = Auto Balancer · xHome (experimentellt)
+settings-xhome-adaptive-sub = Ber konsolen att anpassa bithastigheten via TWCC från strömmens start. Tak: 5000 kbit/s eller din manuella gräns om den är lägre.
+settings-xhome-lab-sub = Begränsar nedladdningen endast i nästa konsolström, mellan sekund 60 och 120. Kan orsaka avbrott.
+settings-xhome-next-cap-sub = Förslag efter den senaste konsolströmmen. Slå på för att använda det en gång, i nästa. Din egen gräns ändras inte.

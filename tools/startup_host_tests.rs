@@ -299,7 +299,7 @@ fn startup_a_worker_error_is_closed_text_only_in_a_lab_home_session() {
         } else {
             assert_eq!(screen, None);
             assert_eq!(message, raw);
-            assert_eq!(log, format!("{raw}\n"));
+            assert!(log.is_empty(), "never persist a raw service response");
             assert!(!std::path::Path::new(FILE).exists());
             assert!(backend.description().contains("xCloud session"));
         }

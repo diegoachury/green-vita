@@ -130,7 +130,7 @@ impl Stream {
         Ok(state)
     }
 
-    pub(crate) async fn send_sdp_offer(&self, sdp: &str, startup: &Startup) -> Result<String> {
+    pub(crate) async fn send_sdp_offer(&self, sdp: &str, _startup: &Startup) -> Result<String> {
         let body = json!({
             "messageType": "offer",
             "sdp": sdp,
@@ -165,13 +165,7 @@ impl Stream {
             .await?;
         let response = self.wait_for_sdp_response().await?;
         check_exchange_error(&response)?;
-        let answer = extract_answer_sdp(&response);
-
-        if let Ok(answer_sdp) = &answer {
-            keep_sdps(startup, sdp, answer_sdp);
-        }
-
-        answer
+        extract_answer_sdp(&response)
     }
 
     pub async fn wait_for_sdp_response(&self) -> Result<Value> {
@@ -269,16 +263,6 @@ impl Stream {
     }
 }
 
-/// Persists both SDPs for protocol diffing against working clients (pull via FTP).
-/// They carry addresses and credentials: xHome Lab leaves the files as they are.
-fn keep_sdps(startup: &Startup, offer: &str, answer: &str) {
-    if startup.enabled() {
-        return;
-    }
-    let _ = crate::fs_utils::write_file_truncating("ux0:data/greenvita-lab/last-offer.sdp", offer);
-    let _ = crate::fs_utils::write_file_truncating("ux0:data/greenvita-lab/last-answer.sdp", answer);
-}
-
 /// The streaming service always answers with an `errorDetails` envelope. xHome fills it with
 /// `{"code":null,"message":null}` even on a successful exchange, so only a populated field marks
 /// a real failure.
@@ -302,7 +286,7 @@ fn extract_answer_sdp(response: &Value) -> Result<String> {
         .and_then(|exchange| serde_json::from_str::<Value>(exchange).ok())
         .and_then(|parsed| parsed.get("sdp").and_then(Value::as_str).map(str::to_owned))
         .with_context(|| {
-            format!("xCloud SDP answer response was missing an SDP payload: {response}")
+            format!("xCloud SDP answer response was missing an SDP payload")
         })
 }
 

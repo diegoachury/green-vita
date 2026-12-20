@@ -1,4 +1,9 @@
 //! One recording port per playback session. No filesystem access on the RTC thread.
+#[cfg(test)]
+#[path = "../identity.rs"]
+mod identity;
+#[cfg(not(test))]
+use crate::identity;
 use super::mkv::Mkv;
 use std::{
     fs::{self, File, OpenOptions},
@@ -17,7 +22,7 @@ use std::{
 mod stats;
 pub(crate) use stats::{Cut, Window};
 
-const DIRECTORY: &str = "ux0:data/greenvita-lab/recordings";
+const DIRECTORY: &str = identity::data_path!("/recordings");
 // 60 video + 50 audio packets/s. The old 96 slots stopped recording
 // after ~0.87 s of blocked storage even far below the 2 MiB payload cap.
 // 384 slots cover ~3 s at 5 Mbps while keeping the byte budget unchanged.
@@ -538,7 +543,7 @@ fn output(dir: &Path, ext: &str) -> io::Result<File> {
         .unwrap_or_default()
         .as_millis();
     for n in 0..100 {
-        let path = dir.join(format!("greenvita-51-{stamp}-{n:02}.{ext}"));
+        let path = dir.join(format!("{}-{stamp}-{n:02}.{ext}", identity::NAME));
         match OpenOptions::new().write(true).create_new(true).open(path) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             other => return other,

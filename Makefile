@@ -2,7 +2,7 @@
 
 RUSTFLAGS ?= -C target-feature=-neon
 CARGO_VITA ?= cargo +nightly vita
-VPK := target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
+VPK := target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
 VITA_UPLOAD_DIR ?= ux0:/data/
 
 vpk:
@@ -24,3 +24,11 @@ endif
 	RUSTFLAGS="$(RUSTFLAGS)" $(CARGO_VITA) build eboot --update --run --vita-ip $(VITA_IP) -- --release
 
 run-vita: update-run-vita
+
+.PHONY: lab
+lab:
+	@set -eu; work=$$(mktemp -d); trap 'rm -r "$$work"' EXIT; \
+	python3 tools/stage-lab.py "$$work/lab"; \
+	(cd "$$work/lab" && RUSTFLAGS="$(RUSTFLAGS)" $(CARGO_VITA) build vpk --release); \
+	mkdir -p target/lab; \
+	cp "$$work/lab/target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk" target/lab/

@@ -195,19 +195,21 @@ impl RtcTransport {
                 effective = if requested != 0 { requested } else { size };
             }
 
-            // stderr is not retrievable from the device, so keep one line on
-            // disk next to metrics.csv / rtp-dump.bin for the FTP pull.
-            // `requested_bytes=0` would mean the ladder did not run.
-            let _ = std::fs::create_dir_all("ux0:data/greenvita-lab");
-            let _ = std::fs::write(
-                "ux0:data/greenvita-lab/rcvbuf.txt",
-                format!(
-                    "default_bytes={} requested_bytes={} effective_bytes={}\n",
-                    size.max(0),
-                    requested.max(0),
-                    effective.max(0)
-                ),
-            );
+            if crate::identity::DIAGNOSTICS {
+                // stderr is not retrievable from the device, so keep one line on
+                // disk next to metrics.csv / rtp-dump.bin for the FTP pull.
+                // `requested_bytes=0` would mean the ladder did not run.
+                let _ = std::fs::create_dir_all(crate::identity::data_path!(""));
+                let _ = std::fs::write(
+                    crate::identity::data_path!("/rcvbuf.txt"),
+                    format!(
+                        "default_bytes={} requested_bytes={} effective_bytes={}\n",
+                        size.max(0),
+                        requested.max(0),
+                        effective.max(0)
+                    ),
+                );
+            }
             eprintln!(
                 "SO_RCVBUF: default {} requested {} effective {}",
                 size.max(0),

@@ -4,11 +4,16 @@
 //! This version buffers rows in RAM and flushes once at session end,
 //! avoiding filesystem I/O during the hot path.
 //!
-//! CSV is written to ux0:data/greenvita-lab/metrics.csv at session teardown.
+//! CSV is written to the application data directory, metrics.csv at session teardown.
 //! The three sessions before it stay next to it as metrics.1.csv (the previous
 //! one), metrics.2.csv and metrics.3.csv. A session without rows changes nothing.
 //! During the session, zero touches ux0:.
 
+#[cfg(test)]
+#[path = "../../identity.rs"]
+mod identity;
+#[cfg(not(test))]
+use crate::identity;
 use super::metrics::{MetricsSnapshot, drain_metrics, reset_session_metrics};
 use crate::pipeline::recovery::lab51;
 use std::io::{self, BufWriter, Write};
@@ -66,7 +71,7 @@ pub(crate) struct RowExtras {
 
 const MAX_ROWS: usize = 20_000;
 
-const DIR: &str = "ux0:data/greenvita-lab";
+const DIR: &str = identity::data_path!("");
 /// The kept sessions, newest first.
 const SLOTS: [&str; 4] = ["metrics.csv", "metrics.1.csv", "metrics.2.csv", "metrics.3.csv"];
 /// The session being written. It takes a slot's name only once complete.
@@ -198,7 +203,7 @@ impl MetricsCsvLog {
         true
     }
 
-    /// Write the session to ux0:data/greenvita-lab/metrics.csv, keeping the
+    /// Write the session to the application data directory, metrics.csv, keeping the
     /// three before it. Must be called once at session end (from RtcWorker::drop).
     /// On failure the earlier sessions stay and this one is lost.
     pub(crate) fn flush(&self) {

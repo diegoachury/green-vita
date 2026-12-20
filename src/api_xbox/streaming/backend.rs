@@ -105,11 +105,12 @@ impl XboxStreamingBackend {
                     use std::io::Write as _;
                     // The raw text may quote the service's answer.
                     let message = self.startup.error_line().unwrap_or(message);
-                    eprintln!("RTC worker error: {message}");
-                    if let Ok(mut file) = std::fs::OpenOptions::new()
+                    // Only persist the sanitized Lab startup classification.
+                    if self.startup.enabled()
+                        && let Ok(mut file) = std::fs::OpenOptions::new()
                         .create(true)
                         .append(true)
-                        .open("ux0:data/greenvita-lab/worker-error.log")
+                        .open(crate::identity::data_path!("/worker-error.log"))
                     {
                         let _ = writeln!(file, "{message}");
                     }

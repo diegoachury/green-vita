@@ -1,0 +1,12 @@
+net-cap-advice = Prueba de red: { $mbps } Mbps, { $rtt } ms RTT — límite recomendado: { $kbps } kbps
+net-cap-apply = Aplicar límite
+net-cap-dismiss = Descartar
+settings-profile-default = Conserva tus ajustes de Mi consola. Toca para cambiar de perfil.
+settings-profile-balance = Red variable. Adapta el envío y recupera el video en la próxima partida.
+settings-profile-extreme = Red muy débil. Prioriza la continuidad con menos detalle en la próxima partida.
+settings-xhome-auto = Auto Balancer · xHome (diagnóstico)
+settings-xhome-auto-sub = Registra la congestión y el bitrate sugerido para Mi consola en metrics.csv desde la próxima transmisión. No cambia la calidad.
+settings-xhome-adaptive = Auto Balancer · xHome (experimental)
+settings-xhome-adaptive-sub = Solicita ajuste por TWCC si está disponible. Usa hasta 5000 kbps o tu límite manual si es inferior.
+settings-xhome-lab-sub = Limita la bajada solo en la próxima transmisión de consola, entre los segundos 60 y 120. Puede causar cortes.
+settings-xhome-next-cap-sub = Sugerido tras la última transmisión de consola. Actívalo para usarlo una sola vez, en la próxima. Tu límite manual no cambia.

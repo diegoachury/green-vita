@@ -11,6 +11,14 @@ use std::process::Command;
 /// environment does not provide it we fall back to `git rev-parse` and to
 /// `date -u` so a plain `cargo vita build` still reports something sensible.
 fn main() {
+    // Bind all Lab switches to the staged Lab package. An inherited environment
+    // variable cannot turn on tests or redirect tokens in the public build.
+    let lab = std::env::var("CARGO_PKG_NAME").unwrap() == "greenvita-51";
+    println!("cargo:rustc-check-cfg=cfg(greenvita_lab)");
+    if lab {
+        println!("cargo:rustc-cfg=greenvita_lab");
+    }
+    println!("cargo:rustc-env=XHOME_LAB={}", u8::from(lab));
     // Re-run when HEAD moves (commit/checkout) so we never bake in a stale hash.
     if std::path::Path::new(".git/HEAD").exists() {
         println!("cargo:rerun-if-changed=.git/HEAD");

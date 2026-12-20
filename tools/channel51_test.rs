@@ -171,3 +171,6 @@ mod tests {
         assert!(none.is_empty() && report.contains("asked540_channel=0\n"), "refused by the channel: {report}");
     }
 }
+
+#[path = "../src/identity.rs"]
+mod identity;
