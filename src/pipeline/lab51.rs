@@ -3,19 +3,22 @@
 //!
 //! The markers in ux0:data/greenvita-lab/ are read once, when a session
 //! starts, and only their existence counts:
-//! - `observe51.on`: the counters below. The two changes need it as well.
+//! - `observe51.on`: the counters below. `plc51.on` and `pli51.on` need it.
 //! - `plc51.on`: conceal lost audio. `pli51.on`: defer a PLI after damage.
-//!   With both present neither runs, so a session never mixes two changes.
+//! - `recover51.on`: offer again a PLI that the cooldown dropped, see
+//!   recover51.rs. Balance only, and it works without `observe51.on`.
+//!   With two of these three present none runs, so a session never mixes changes.
 //!
 //! Counters never lock and never touch the disk.
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 
 const DIR: &str = "ux0:data/greenvita-lab";
 
 const OBSERVE: u8 = 1;
 const PLC: u8 = 2;
 const PLI: u8 = 4;
+const RECOVER: u8 = 8;
 static FLAGS: AtomicU8 = AtomicU8::new(0);
 
 const KNOWN: u8 = 1;
@@ -61,35 +64,48 @@ keys! {
     PliDelayMaxUs "pli_delay_max_us",
 }
 
+/// Totals of the `recover51` trial. Not CSV columns: they end the footer of
+/// recovery.csv, with or without `observe51.on`.
+static REASK_KEPT: AtomicU32 = AtomicU32::new(0);
+/// Taken by the WebRTC engine. It does not prove that the socket sent them.
+static REASK_SENT: AtomicU32 = AtomicU32::new(0);
+
 /// CSV columns added after the 187 of 0.5.50.
 pub(crate) const COLUMNS: usize = 5 + NAMES.len();
 
 /// Starts a session: clean counters, unknown route, markers read again.
 /// `allowed` is the Lab build together with the xHome observation setting.
-pub(crate) fn start(allowed: bool) {
-    start_in(Path::new(DIR), allowed);
+/// `trial`: the profile is the one `recover51` may change (Balance, alone).
+pub(crate) fn start(allowed: bool, trial: bool) {
+    start_in(Path::new(DIR), allowed, trial);
 }
 
-fn start_in(dir: &Path, allowed: bool) {
+fn start_in(dir: &Path, allowed: bool, trial: bool) {
     FLAGS.store(0, Release);
+    REASK_KEPT.store(0, Relaxed);
+    REASK_SENT.store(0, Relaxed);
     for count in &COUNTS {
         count.store(0, Relaxed);
     }
     ROUTE.store(0, Relaxed);
     let on = |name: &str| dir.join(name).try_exists().unwrap_or(false);
-    if !allowed || !on("observe51.on") {
+    if !allowed {
         return;
     }
-    let flags = match (on("plc51.on"), on("pli51.on")) {
-        (true, false) => OBSERVE | PLC,
-        (false, true) => OBSERVE | PLI,
-        (true, true) => {
-            eprintln!("lab51: plc51.on and pli51.on are exclusive; both stay off");
-            OBSERVE
+    let observe = if on("observe51.on") { OBSERVE } else { 0 };
+    // Outside Balance `recover51.on` means nothing, so it excludes nothing.
+    let change = match (on("plc51.on"), on("pli51.on"), trial && on("recover51.on")) {
+        (false, false, false) => 0,
+        (true, false, false) if observe != 0 => PLC,
+        (false, true, false) if observe != 0 => PLI,
+        (true, false, false) | (false, true, false) => 0,
+        (false, false, true) => RECOVER,
+        _ => {
+            eprintln!("lab51: plc51.on, pli51.on and recover51.on are exclusive; all stay off");
+            0
         }
-        (false, false) => OBSERVE,
     };
-    FLAGS.store(flags, Release);
+    FLAGS.store(observe | change, Release);
 }
 
 #[inline]
@@ -107,6 +123,21 @@ pub(crate) fn plc() -> bool {
 #[inline]
 pub(crate) fn defer_pli() -> bool {
     has(PLI)
+}
+#[inline]
+pub(crate) fn recover() -> bool {
+    has(RECOVER)
+}
+
+pub(crate) fn reask_kept() {
+    REASK_KEPT.fetch_add(1, Relaxed);
+}
+pub(crate) fn reask_sent() {
+    REASK_SENT.fetch_add(1, Relaxed);
+}
+/// Requests that the `recover51` trial kept and asked for in this session.
+pub(crate) fn reasks() -> (u32, u32) {
+    (REASK_KEPT.load(Relaxed), REASK_SENT.load(Relaxed))
 }
 
 /// Adds to a per-window count.
@@ -189,9 +220,16 @@ pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Sets the switches without the markers, for tests of the modules that use them.
 #[cfg(test)]
 pub(crate) fn force(observe: bool, plc: bool, pli: bool) {
-    start(false);
+    start(false, false);
     let bit = |on: bool, flag: u8| if on { flag } else { 0 };
     FLAGS.store(bit(observe, OBSERVE) | bit(plc, PLC) | bit(pli, PLI), Release);
+}
+
+/// Adds or removes the `recover51` trial, keeping the other switches. `start`
+/// and `force` remove it, so call this after them and after making a session.
+#[cfg(test)]
+pub(crate) fn force_recover(on: bool) {
+    if on { FLAGS.fetch_or(RECOVER, Release) } else { FLAGS.fetch_and(!RECOVER, Release) };
 }
 
 #[cfg(test)]
@@ -240,25 +278,67 @@ mod tests {
         .enumerate()
         {
             let dir = Markers::new(&format!("markers{n}"), &names);
-            start_in(&dir.0, true);
-            assert_eq!((enabled(), plc(), defer_pli()), expected, "{names:?}");
-            // Not Lab, or not an observed xHome session: markers mean nothing.
-            start_in(&dir.0, false);
-            assert_eq!((enabled(), plc(), defer_pli()), (false, false, false), "{names:?}");
+            // The profile `recover51` may change behaves as any other without it.
+            for trial in [false, true] {
+                start_in(&dir.0, true, trial);
+                assert_eq!((enabled(), plc(), defer_pli(), recover()), (expected.0, expected.1, expected.2, false), "{names:?}");
+                // Not Lab, or not an observed xHome session: markers mean nothing.
+                start_in(&dir.0, false, trial);
+                assert_eq!(FLAGS.load(Relaxed), 0, "{names:?}");
+            }
         }
-        start_in(Path::new("/nonexistent/lab51"), true);
-        assert!(!enabled());
+        start_in(Path::new("/nonexistent/lab51"), true, true);
+        assert_eq!(FLAGS.load(Relaxed), 0);
+    }
+
+    /// Every combination of the four markers, in and out of Balance.
+    #[test]
+    fn recover51_runs_alone_with_or_without_observation() {
+        let _lock = lock();
+        let files = ["observe51.on", "plc51.on", "pli51.on", "recover51.on"];
+        for mask in 0..16u8 {
+            let names: Vec<_> = (0..4).filter(|i| mask & 1 << i != 0).map(|i| files[i]).collect();
+            let dir = Markers::new(&format!("recover{mask}"), &names);
+            for trial in [false, true] {
+                start_in(&dir.0, true, trial);
+                let observe = mask & 1;
+                let change = match (mask >> 1, trial) {
+                    (0b001, _) | (0b101, false) => PLC * observe,
+                    (0b010, _) | (0b110, false) => PLI * observe,
+                    (0b100, true) => RECOVER,
+                    _ => 0,
+                };
+                assert_eq!(FLAGS.load(Relaxed), observe | change, "{names:?} balance={trial}");
+                start_in(&dir.0, false, trial);
+                assert_eq!(FLAGS.load(Relaxed), 0, "{names:?} balance={trial}");
+            }
+        }
+        start(false, false);
+    }
+
+    #[test]
+    fn recover51_adds_nothing_to_the_csv_and_starts_clean() {
+        let _lock = lock();
+        force(false, false, false);
+        force_recover(true);
+        reask_kept();
+        reask_sent();
+        assert!(recover() && !enabled());
+        assert_eq!((reasks(), take()), ((1, 1), Window::default()));
+        force(true, false, false);
+        assert_eq!((recover(), reasks()), (false, (0, 0)));
+        force(false, false, false);
     }
 
     #[test]
     fn markers_are_read_only_at_the_start() {
         let _lock = lock();
         let dir = Markers::new("start-only", &["observe51.on"]);
-        start_in(&dir.0, true);
+        start_in(&dir.0, true, false);
         std::fs::write(dir.0.join("plc51.on"), "").unwrap();
         std::fs::remove_file(dir.0.join("observe51.on")).unwrap();
         assert!(enabled() && !plc());
-        start_in(&dir.0, true);
+        start_in(&dir.0, true, false);
         assert!(!enabled() && !plc());
     }
 

@@ -166,6 +166,14 @@ impl KeyframeGate {
         }
     }
 
+    /// Neither cooldown would stop a request that is not urgent. The holdoff is
+    /// not part of this: `poll` applies it.
+    pub(crate) fn cooled(&self, now: Instant) -> bool {
+        let recent = self.recent.iter().filter(|at| now.duration_since(**at) < STORM_WINDOW);
+        let cooldown = if recent.count() >= STORM_THRESHOLD { STORM_COOLDOWN } else { REQUEST_COOLDOWN };
+        self.last_request.is_none_or(|at| now.duration_since(at) >= cooldown)
+    }
+
     fn clear_deferral(&mut self) {
         self.deferred = false;
         self.deferred_urgent = false;
@@ -184,6 +192,28 @@ mod tests {
     const SEND: Verdict = Verdict::Send {
         urgent_in_storm: false,
     };
+
+    /// `cooled` is exactly "a plain request would go out now", storm included.
+    #[test]
+    fn cooled_agrees_with_poll() {
+        let t0 = Instant::now();
+        let mut gate = KeyframeGate::new(false);
+        let (mut sent, mut storms) = (0, 0);
+        for i in 0..20_000 {
+            let now = t0 + ms(i);
+            // Urgent requests in between make storms.
+            if i % 7_000 < 1_200 && i % 301 == 0 {
+                gate.poll(now, true, true, None);
+            }
+            let mut probe = KeyframeGate { recent: gate.recent.clone(), ..KeyframeGate::new(false) };
+            probe.last_request = gate.last_request;
+            let cooled = gate.cooled(now);
+            assert_eq!(cooled, probe.poll(now, true, false, None) == SEND, "{i}");
+            sent += u32::from(cooled);
+            storms += u32::from(!cooled && gate.last_request.is_some_and(|at| now - at >= REQUEST_COOLDOWN));
+        }
+        assert!(sent > 1_000 && storms > 1_000, "{sent} {storms}");
+    }
 
     #[test]
     fn idle_without_a_request() {

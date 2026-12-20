@@ -121,6 +121,11 @@ pub(crate) struct VideoRtp {
     pub(super) repairs: crate::pipeline::recovery::repair::Episodes,
     /// RTP timestamp of the last IDR the decode queue took.
     admitted_idr: Option<u32>,
+    /// IDRs the decode queue took, in this session.
+    pub(super) admissions: u32,
+    /// A lost unit opened a repair and asked for its IDR. The session takes it
+    /// once per pump.
+    pub(super) damage_opened: bool,
     /// Packet being processed: its RTP timestamp and socket arrival (RX_CLOCK).
     completing: Option<(u32, u64)>,
     /// greenvita-51 (Lab, off by default): passive diagnosis, and the request of
@@ -179,6 +184,8 @@ impl VideoRtp {
             clock: Default::default(),
             repairs: crate::pipeline::recovery::repair::Episodes::new(),
             admitted_idr: None,
+            admissions: 0,
+            damage_opened: false,
             completing: None,
             watch: video_damage::Watch::new(),
             damage_ask: Default::default(),
@@ -692,6 +699,7 @@ impl VideoRtp {
         if unit.has_idr && accepted {
             self.repairs.admitted(submitted_at);
             self.admitted_idr = Some(au.timestamp);
+            self.admissions = self.admissions.wrapping_add(1);
             self.playing = true;
             self.damage_ask.repaired(au.timestamp);
             if self.safe_recovery {
@@ -1023,6 +1031,7 @@ impl VideoRtp {
                     }
                 }
                 *keyframe_requested |= ask;
+                self.damage_opened |= ask && opening;
                 self.record_damage(worker);
                 if self.safe_recovery && desc.is_idr {
                     // The frames behind it predict from this lost IDR.
@@ -1051,6 +1060,7 @@ impl VideoRtp {
                 // continue) a staleness episode so it is timed and re-asked
                 // until an IDR arrives.
                 self.open_repair(Origin::Damage);
+                self.damage_opened |= self.playing && !self.recovery_open();
                 self.taint_reference_chain(keyframe_requested);
                 self.record_damage(worker);
                 stats.dropped = stats.dropped.saturating_add(1);

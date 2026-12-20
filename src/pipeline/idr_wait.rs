@@ -65,6 +65,11 @@ impl Retry {
         !self.held && self.count < LIMIT && now >= next_at
     }
 
+    /// Another automatic PLI fits in this episode, and none is inside the gate.
+    pub(crate) fn can_spend(&self) -> bool {
+        self.enabled && !self.held && self.count < LIMIT
+    }
+
     /// Reports the gate's answer. `offered` = this pump included our request.
     /// Returns true when a PLI was asked for because of this module.
     pub(crate) fn observe(&mut self, now: Instant, offered: bool, answer: Answer) -> bool {

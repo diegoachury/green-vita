@@ -60,6 +60,18 @@ impl Profile {
         }
     }
 
+    /// The `recover51` trial may run: Balance as `with_preset` leaves it in a Lab
+    /// build, with safe recovery and no other experiment.
+    pub fn recover_trial(&self) -> bool {
+        let safe = Experiments { safe_recovery: true, ..Experiments::default() };
+        self.preset == Preset::Balance as u8
+            && self.active
+            && self.observe
+            && self.experiments() == safe
+            && !self.idr_admission
+            && !self.input_priority
+    }
+
     pub fn with_input_priority(mut self, home: bool, lab_build: bool, requested: bool) -> Self {
         self.input_priority = home && lab_build && requested;
         self
@@ -233,6 +245,31 @@ mod tests {
                     assert!(!selected.arrival_deadlines && !selected.input_edges && !selected.cap_advice);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn recover_trial_is_balance_at_home_in_a_lab_build_and_nothing_else() {
+        let base = Profile::select(true, 5000, true, true, 3500);
+        for p in [Preset::Default, Preset::Balance, Preset::Extreme] {
+            for (home, lab) in [(false, false), (false, true), (true, false), (true, true)] {
+                let start = Profile::select(home, 5000, true, true, 3500);
+                let on = start.with_preset(p, home, lab).recover_trial();
+                assert_eq!(on, p == Preset::Balance && home && lab, "{p:?} {home} {lab}");
+            }
+        }
+        // The same switches set by hand are not the Balance profile.
+        assert!(!Profile { safe_recovery: true, ..base }.recover_trial());
+        let balance = base.with_preset(Preset::Balance, true, true);
+        for mixed in [
+            Profile { idr_admission: true, ..balance },
+            Profile { input_priority: true, ..balance },
+            Profile { arrival_deadlines: true, ..balance },
+            Profile { input_edges: true, ..balance },
+            Profile { cap_advice: true, ..balance },
+            Profile { safe_recovery: false, ..balance },
+        ] {
+            assert!(balance.recover_trial() && !mixed.recover_trial(), "{mixed:?}");
         }
     }
 

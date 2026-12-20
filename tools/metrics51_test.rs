@@ -157,7 +157,7 @@ impl Drop for Sandbox {
 
 /// The session start of session.rs, in its order.
 fn start(lab: bool) -> Instant {
-    lab51::start(lab);
+    lab51::start(lab, false);
     metrics::reset_session_metrics();
     let epoch = metrics::init_csv_log();
     recovery::start_at(lab, epoch);
@@ -318,7 +318,7 @@ fn the_csv_and_the_trace_share_their_time_zero() {
     let _lock = lock();
     for markers in [&[][..], &["observe51.on"]] {
         let dir = Sandbox::new("epoch", markers);
-        lab51::start(true);
+        lab51::start(true, false);
         metrics::reset_session_metrics();
         let epoch = metrics::init_csv_log();
         // Whatever the start does in between must not move the trace.

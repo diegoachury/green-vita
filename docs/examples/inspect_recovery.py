@@ -62,6 +62,17 @@ def recovery(lines):
     else:
         footer = rows.pop()["us"]
         out["missed"] = int(re.search(r"missed=(\d+)", footer)[1])
+        # These are session totals. The rows below may cover only 90 seconds
+        # or a subset of episodes, and PliQueued is not a socket receipt.
+        fields = ("recover51", "reask_kept", "reask_sent")
+        if any(key + "=" in footer for key in fields):
+            for key in fields:
+                values = re.findall(rf"(?:^|\s){key}=(\S+)", footer)
+                if len(values) != 1 or not re.fullmatch(r"[0-9]+", values[0]):
+                    raise ValueError("Invalid recovery trial summary")
+                out[key] = int(values[0])
+            if out["recover51"] != 1 or out["reask_sent"] > out["reask_kept"]:
+                raise ValueError("Inconsistent recovery trial summary")
         if "trace51=1" in footer:
             out["episode_trace"] = 1
             for key in ("trimmed", "episodes", "evicted", "marks"):
@@ -81,6 +92,9 @@ def recovery(lines):
     for row in sorted(rows, key=lambda r: int(r["us"])):
         kind, rtp, us = row["event"], int(row["rtp"]), int(row["us"])
         out[kind] += 1
+        if kind == "PliRetry" and out["recover51"]:
+            key = {"0": "ordinary", "1": "urgent", "2": "opening"}.get(row["value"], "unknown")
+            out["trace_retry_" + key] += 1
         if kind in calls:
             calls[kind].append(int(row["value"]))
         elif partial:

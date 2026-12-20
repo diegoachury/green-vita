@@ -11,7 +11,7 @@ use rtc::peer_connection::state::RTCPeerConnectionState;
 use rtc::peer_connection::transport::RTCIceCandidateInit;
 use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 use rtc::sansio::Protocol;
-use crate::pipeline::recovery::{idr_wait::{Answer, Retry}, repair::Origin};
+use crate::pipeline::recovery::{idr_wait::{Answer, Retry}, lab51, recover51::{Cause, Reask}, repair::Origin};
 use crate::pipeline::startup::{Media, PeerState, Source, Startup};
 use crate::streaming::video::metrics::METRICS;
 use std::sync::Arc;
@@ -95,6 +95,7 @@ pub(crate) struct RtcSession<B: RtcSessionBackend> {
     pub(crate) audio: AudioReceiver,
     keyframe_gate: crate::pipeline::keyframe::KeyframeGate,
     keyframe_retry: Retry,
+    keyframe_reask: Reask,
     arrival_deadlines: bool,
     initial_video_watchdog_started_at: Option<Instant>,
     last_initial_video_keyframe_request: Option<Instant>,
@@ -125,7 +126,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
     ) -> Result<Self> {
         // First, so that whatever is built below sees this session's switches.
         let lab = option_env!("XHOME_LAB") == Some("1") && config.quality.observe;
-        crate::pipeline::recovery::lab51::start(lab);
+        lab51::start(lab, config.quality.recover_trial());
         let mut video = VideoReceiver::new(config.decoder, direct_output, config.quality, transport.stats.clone())?;
         if config.quality.idr_admission {
             video.decoder.enable_xhome_idr_admission();
@@ -170,6 +171,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
                 crate::pipeline::keyframe::HOLDOFF_AT_START.load(Ordering::Relaxed),
             ),
             keyframe_retry: Retry::new(config.quality.safe_recovery),
+            keyframe_reask: Reask::default(),
             arrival_deadlines: config.quality.arrival_deadlines,
             initial_video_watchdog_started_at: None,
             last_initial_video_keyframe_request: None,
@@ -266,8 +268,16 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         }
         self.video.rtp.poll_damage_ask(&mut keyframe_requested, now);
         let connected = self.connection_state == RTCPeerConnectionState::Connected;
-        let retry = self.keyframe_retry.poll(now, self.video.rtp.recovery_open(), connected);
-        self.request_keyframe(keyframe_requested, retry, now);
+        let open = self.video.rtp.recovery_open();
+        let retry = self.keyframe_retry.poll(now, open, connected);
+        let reask = if lab51::recover() {
+            self.keyframe_reask
+                .poll(self.video.rtp.admissions, open, connected)
+                .filter(|_| self.keyframe_retry.can_spend() && self.keyframe_gate.cooled(now))
+        } else {
+            None
+        };
+        self.request_keyframe(keyframe_requested, retry, reask, now);
         // REMB-only feedback experiment: RTCP stays otherwise silent (no RR/SR),
         // but browsers continuously refresh the console's bandwidth estimate and
         // stay smooth; every prior REMB test was confounded by NACK/loss loops.
@@ -402,19 +412,35 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         keyframe_requested
     }
 
-    /// `retry`: `keyframe_retry` offers a request in this pump.
-    fn request_keyframe(&mut self, requested: bool, retry: bool, now: Instant) {
+    /// `retry`, `reask`: `keyframe_retry` or `keyframe_reask` offers a request in
+    /// this pump.
+    fn request_keyframe(&mut self, requested: bool, retry: bool, reask: Option<Cause>, now: Instant) {
         use crate::pipeline::keyframe::Verdict;
         use crate::pipeline::recovery::{note, Kind};
         let urgent = KEYFRAME_URGENT.swap(false, Ordering::Relaxed);
-        let verdict = self.keyframe_gate.poll(now, requested || retry, urgent, last_idr_age_ms());
+        let opening = std::mem::take(&mut self.video.rtp.damage_opened);
+        // The kept request goes alone or not at all, and never as urgent.
+        let reask = reask.filter(|_| !requested && !retry);
+        let verdict = self.keyframe_gate.poll(
+            now, requested || retry || reask.is_some(), urgent && reask.is_none(), last_idr_age_ms(),
+        );
         let answer = match verdict {
             Verdict::Idle => Answer::Idle,
             Verdict::Held { .. } => Answer::Held,
             Verdict::Cooldown => Answer::Cooldown,
             Verdict::Send { .. } => Answer::Asked,
         };
-        let retried = self.keyframe_retry.observe(now, retry && !requested, answer);
+        let retried = self.keyframe_retry.observe(now, (retry && !requested) || reask.is_some(), answer);
+        if lab51::recover() {
+            let asked = match (requested, opening) {
+                (true, true) => Some(Cause::Opening),
+                (true, false) if urgent && self.video.rtp.waiting_for_keyframe() => Some(Cause::Frozen),
+                _ => None,
+            };
+            if self.keyframe_reask.observe(reask.is_some(), asked, answer) {
+                lab51::reask_kept();
+            }
+        }
         match verdict {
             Verdict::Held {
                 newly: true,
@@ -440,8 +466,11 @@ impl<B: RtcSessionBackend> RtcSession<B> {
                 // Handed to the WebRTC engine. `pli_sent` counts the socket.
                 let counter = if queued { &METRICS.pli_queued } else { &METRICS.pli_failed };
                 counter.fetch_add(1, Ordering::Relaxed);
+                if reask.is_some() && queued {
+                    lab51::reask_sent();
+                }
                 if retried {
-                    note(Kind::PliRetry, 0, 0);
+                    note(Kind::PliRetry, 0, reask.map_or(0, |cause| cause as u32));
                     METRICS.pli_retry.fetch_add(1, Ordering::Relaxed);
                 }
             }

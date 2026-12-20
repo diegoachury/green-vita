@@ -226,7 +226,7 @@ fn select(mode: Mode) {
             std::fs::write(dir.join(name), "").unwrap();
         }
     }
-    lab51::start(true);
+    lab51::start(true, false);
     assert_eq!((lab51::enabled(), lab51::plc()), (mode != Mode::Control, mode == Mode::Plc));
 }
 

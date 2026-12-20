@@ -19,6 +19,8 @@ use std::time::Instant;
 pub(crate) mod idr_orphans;
 #[path = "idr_wait.rs"]
 pub(crate) mod idr_wait;
+#[path = "recover51.rs"]
+pub(crate) mod recover51;
 #[path = "repair.rs"]
 pub(crate) mod repair;
 #[path = "lab51.rs"]
@@ -40,7 +42,8 @@ pub(crate) enum Kind {
     Cooldown,
     PliQueued,
     PliFailed,
-    /// The PLI above was asked for by `idr_wait`, not by a packet.
+    /// The PLI above was asked for by `idr_wait`, not by a packet. Value: the
+    /// `recover51::Cause` of a request that trial had kept, 0 = neither.
     PliRetry,
     /// An IDR larger than the decoder accepts. Value: its width.
     IdIncompatible,
@@ -354,6 +357,8 @@ struct Trace {
     rows: Vec<Event>,
     /// None = history mode.
     ring: Option<Box<Ring>>,
+    /// The session runs the `recover51` trial.
+    recover51: bool,
 }
 impl Trace {
     fn new(epoch: Instant, episodes: bool) -> Self {
@@ -367,7 +372,18 @@ impl Trace {
                 Vec::with_capacity(LIMIT)
             },
             ring: episodes.then(Ring::new),
+            recover51: lab51::recover(),
         }
+    }
+
+    /// End of the footer: proof that the trial ran, and its totals for the whole
+    /// session, also past the end of the history. Nothing without the trial.
+    fn recover51(&self) -> String {
+        if !self.recover51 {
+            return String::new();
+        }
+        let (kept, sent) = lab51::reasks();
+        format!(" recover51=1 reask_kept={kept} reask_sent={sent}")
     }
 
     /// `clock`: from `repair::clock_us`.
@@ -694,7 +710,7 @@ fn export(mut out: impl Write, trace: &mut Trace, missed: u32) -> io::Result<()>
             line(&mut out, e)?;
         }
         let full = trace.rows.len() == LIMIT;
-        writeln!(out, "// missed={missed} full={full} window_us={WINDOW_US}")?;
+        writeln!(out, "// missed={missed} full={full} window_us={WINDOW_US}{}", trace.recover51())?;
         return out.flush();
     };
     let end = ring.settle(&mut trace.rows);
@@ -745,7 +761,7 @@ fn export(mut out: impl Write, trace: &mut Trace, missed: u32) -> io::Result<()>
         }
         write!(out, ":{}", if e.cut { "cut" } else { "whole" })?;
     }
-    writeln!(out)?;
+    writeln!(out, "{}", trace.recover51())?;
     out.flush()
 }
 
