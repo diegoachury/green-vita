@@ -13,6 +13,7 @@ mod latency_test;  // <-- added
 mod pipeline; // pipeline core (stages land incrementally)
 mod ps_button;
 mod safe_memory;
+mod srtp_probe;
 mod settings;
 mod shell;
 mod streaming;
@@ -68,6 +69,10 @@ fn main() -> anyhow::Result<()> {
     }
     // Raise clocks / enable wireless mode for the whole app lifetime; restored on exit.
     let _streaming_power = shell::power::engage();
+    srtp_probe::run_once(
+        std::path::Path::new("ux0:data/greenvita-lab"),
+        option_env!("XHOME_LAB") == Some("1"),
+    );
     // PS-button watchdog thread only — shell-util init is lazy (first
     // capture-enabled tick), so with capture off this build makes zero new
     // syscalls vs the pre-capture binary (bisect after C1-9654-4, §11).

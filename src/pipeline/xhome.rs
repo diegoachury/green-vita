@@ -19,6 +19,8 @@ pub struct Profile {
     pub cap_advice: bool,
     /// Highest cap the advice may name. 0 = advice off.
     pub advice_ceiling: u32,
+    /// Lab `540p51`: the request that created this session named 960x540.
+    pub asked_panel: bool,
 }
 
 /// Lab experiments of one session, as requested in the settings file.
@@ -60,7 +62,13 @@ impl Profile {
         }
     }
 
-    /// The `recover51` trial may run: Balance as `with_preset` leaves it in a Lab
+    /// After `with_preset`, which starts clean.
+    pub fn with_asked_panel(mut self, asked: bool) -> Self {
+        self.asked_panel = asked && self.recover_trial();
+        self
+    }
+
+    /// `recover51` and the other Lab trials may run: Balance as `with_preset` leaves it in a Lab
     /// build, with safe recovery and no other experiment.
     pub fn recover_trial(&self) -> bool {
         let safe = Experiments { safe_recovery: true, ..Experiments::default() };
@@ -105,6 +113,7 @@ impl Profile {
             input_edges: false,
             cap_advice: false,
             advice_ceiling: 0,
+            asked_panel: false,
         }
     }
 }
@@ -270,6 +279,19 @@ mod tests {
             Profile { safe_recovery: false, ..balance },
         ] {
             assert!(balance.recover_trial() && !mixed.recover_trial(), "{mixed:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_trial_profile_carries_the_panel_request() {
+        for p in [Preset::Default, Preset::Balance, Preset::Extreme] {
+            for (home, lab) in [(false, false), (false, true), (true, false), (true, true)] {
+                let q = Profile::select(home, 5000, true, true, 0).with_preset(p, home, lab);
+                assert!(!q.asked_panel && q.with_asked_panel(false) == q);
+                let on = p == Preset::Balance && home && lab;
+                assert_eq!(q.with_asked_panel(true), Profile { asked_panel: on, ..q });
+                assert_eq!(q.with_asked_panel(true).recover_trial(), q.recover_trial());
+            }
         }
     }
 

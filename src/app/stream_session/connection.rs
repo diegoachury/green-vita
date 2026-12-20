@@ -35,6 +35,12 @@ pub(crate) fn describe_stream_state(
     }
 }
 
+/// The service answered 400 or 422: it read the request and refused it.
+fn is_bad_request(error: &anyhow::Error) -> bool {
+    let text = error.to_string();
+    ["400", "422"].iter().any(|code| text.starts_with(&format!("xCloud request failed with {code}")))
+}
+
 fn stream_wait_text(i18n: &I18n, key: &'static str, first: u64, seconds: u64) -> String {
     let mut args = FluentArgs::new();
     args.set("first", arg_string(first.to_string()));
@@ -160,11 +166,32 @@ impl App {
         let api = self.service.api.clone();
         let kind = target.kind;
         let target_id = target.target_id.clone();
+        let panel = self.panel_requested(kind);
         let job = Some(tokio::spawn(async move {
             cleanup_active_sessions(&api, kind).await;
+            if panel {
+                match api.for_panel().start_stream(kind, &target_id).await {
+                    // Refused for what it says, so no session exists: ask as always.
+                    Err(error) if is_bad_request(&error) => {
+                        eprintln!("540p51: the request was refused; asking for 1280x720");
+                    }
+                    result => return result,
+                }
+            }
             api.start_stream(kind, &target_id).await
         }));
         self.set_state(AppState::StartingStream { target, job });
+    }
+
+    /// Lab `540p51`: the marker is there, the next session is a Balance one at
+    /// home, and the decoder is set to return every picture at once.
+    fn panel_requested(&self, kind: StreamKind) -> bool {
+        let home = matches!(kind, StreamKind::Home);
+        let trial = crate::api::streaming::VideoQuality::select(home, 0, false, false, 0)
+            .with_preset(self.settings.home_preset(), home, option_env!("XHOME_LAB") == Some("1"))
+            .recover_trial();
+        (self.settings.low_delay_mode, self.settings.videodec_config) == (2, 2)
+            && crate::pipeline::recovery::lab51::asks_for_panel(trial)
     }
 
     pub(in crate::app) fn start_selected_console_stream(&mut self) {
@@ -329,7 +356,7 @@ impl App {
                         self.settings.xhome_experiments(),
                     ).with_preset(
                         self.settings.home_preset(), home, option_env!("XHOME_LAB") == Some("1"),
-                    ).with_accepted_cap(accepted),
+                    ).with_accepted_cap(accepted).with_asked_panel(session.stream.asked_panel()),
                 ) {
                     Ok(streaming) => Ok(AppState::Streaming(streaming)),
                     Err(error) => {

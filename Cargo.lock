@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "greenvita-51"
-version = "0.5.47-auto.16"
+version = "0.5.47-auto.17"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -847,6 +847,7 @@ dependencies = [
  "rtc-interceptor",
  "rtc-media",
  "rtc-rtcp",
+ "rtc-srtp",
  "sdl2",
  "serde",
  "serde_json",

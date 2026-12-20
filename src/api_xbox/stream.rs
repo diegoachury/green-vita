@@ -87,6 +87,11 @@ impl Stream {
         self.console_lan_ip = Some(ip);
     }
 
+    /// The request that created this session named 960x540 (Lab `540p51`).
+    pub(crate) fn asked_panel(&self) -> bool {
+        self.api_client.asks_for_panel()
+    }
+
     pub fn session_path(&self) -> String {
         format!("/{}", self.session_path.trim_start_matches('/'))
     }

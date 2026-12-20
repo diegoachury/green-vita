@@ -566,6 +566,9 @@ impl VideoRtp {
         self.last_frame_timestamp = Some(au.timestamp);
 
         let unit = inspect_h264_access_unit(&data);
+        if unit.sps_count > 0 {
+            crate::pipeline::recovery::stream51::sps(&data, unit.sps_count, unit.resolution);
+        }
         if lab51::defer_pli()
             && self.damage_ask.complete(au.timestamp, unit.has_idr, Instant::now())
         {
@@ -1401,6 +1404,7 @@ fn schedule_slip_us(
 
 struct AccessUnitInfo {
     has_idr: bool,
+    sps_count: u32,
     resolution: Option<(u32, u32)>,
     color: Option<u8>,
 }
@@ -1408,6 +1412,7 @@ struct AccessUnitInfo {
 fn inspect_h264_access_unit(data: &[u8]) -> AccessUnitInfo {
     let mut info = AccessUnitInfo {
         has_idr: false,
+        sps_count: 0,
         resolution: None,
         color: None,
     };
@@ -1422,6 +1427,7 @@ fn inspect_h264_access_unit(data: &[u8]) -> AccessUnitInfo {
             }
             UnitType::SeqParameterSet => {
                 if nal.is_complete() {
+                    info.sps_count += 1;
                     if let Ok(sps) = SeqParameterSet::from_bits(nal.rbsp_bits()) {
                         info.resolution = sps.pixel_dimensions().ok();
                         // Per H.264: if SPS parsed, extract color from VUI;

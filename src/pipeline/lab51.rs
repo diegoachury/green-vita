@@ -6,12 +6,17 @@
 //! - `observe51.on`: the counters below. `plc51.on` and `pli51.on` need it.
 //! - `plc51.on`: conceal lost audio. `pli51.on`: defer a PLI after damage.
 //! - `recover51.on`: offer again a PLI that the cooldown dropped, see
-//!   recover51.rs. Balance only, and it works without `observe51.on`.
-//!   With two of these three present none runs, so a session never mixes changes.
+//!   recover51.rs.
+//! - `540p51.on`: ask the console for 960x540, see `PANEL`.
+//! - `audio51.on`: hold back playback after a local gap, see audio_hold.rs.
+//! - `vsync51.on`: change the picture at the vertical blank, see sync_present.rs.
+//!
+//! `recover51.on` and the last three are for Balance only and work without
+//! `observe51.on`. With two changes present none runs, so a session never mixes them.
 //!
 //! Counters never lock and never touch the disk.
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::*};
 
 const DIR: &str = "ux0:data/greenvita-lab";
 
@@ -19,7 +24,23 @@ const OBSERVE: u8 = 1;
 const PLC: u8 = 2;
 const PLI: u8 = 4;
 const RECOVER: u8 = 8;
+const SIZE: u8 = 16;
+const AUDIO: u8 = 32;
+const VSYNC: u8 = 64;
 static FLAGS: AtomicU8 = AtomicU8::new(0);
+/// Two or more changes were asked for and none runs.
+static CONFLICT: AtomicBool = AtomicBool::new(false);
+
+/// Every change to the stream, with its marker. Only one may run.
+const CHANGES: [(&str, u8); 6] = [
+    ("plc51.on", PLC), ("pli51.on", PLI), ("recover51.on", RECOVER),
+    ("540p51.on", SIZE), ("audio51.on", AUDIO), ("vsync51.on", VSYNC),
+];
+
+/// What `540p51.on` asks for: the panel's width at 16:9. The decoder stays ready
+/// for 1280x720 and the offer keeps its level, so a console that ignores the
+/// request plays as always.
+pub(crate) const PANEL: (u32, u32) = (960, 540);
 
 const KNOWN: u8 = 1;
 const DIRECT: u8 = 2;
@@ -75,37 +96,80 @@ pub(crate) const COLUMNS: usize = 5 + NAMES.len();
 
 /// Starts a session: clean counters, unknown route, markers read again.
 /// `allowed` is the Lab build together with the xHome observation setting.
-/// `trial`: the profile is the one `recover51` may change (Balance, alone).
+/// `trial`: the profile is the one the trials may change (Balance, alone).
 pub(crate) fn start(allowed: bool, trial: bool) {
     start_in(Path::new(DIR), allowed, trial);
 }
 
 fn start_in(dir: &Path, allowed: bool, trial: bool) {
     FLAGS.store(0, Release);
+    CONFLICT.store(false, Relaxed);
     REASK_KEPT.store(0, Relaxed);
     REASK_SENT.store(0, Relaxed);
     for count in &COUNTS {
         count.store(0, Relaxed);
     }
     ROUTE.store(0, Relaxed);
-    let on = |name: &str| dir.join(name).try_exists().unwrap_or(false);
     if !allowed {
         return;
     }
+    let (flags, conflict) = read(dir, trial);
+    if conflict {
+        eprintln!("lab51: only one change at a time; all stay off");
+    }
+    CONFLICT.store(conflict, Relaxed);
+    FLAGS.store(flags, Release);
+}
+
+/// The switches that the markers ask for, and whether they exclude each other.
+fn read(dir: &Path, trial: bool) -> (u8, bool) {
+    let on = |name: &str| dir.join(name).try_exists().unwrap_or(false);
     let observe = if on("observe51.on") { OBSERVE } else { 0 };
-    // Outside Balance `recover51.on` means nothing, so it excludes nothing.
-    let change = match (on("plc51.on"), on("pli51.on"), trial && on("recover51.on")) {
-        (false, false, false) => 0,
-        (true, false, false) if observe != 0 => PLC,
-        (false, true, false) if observe != 0 => PLI,
-        (true, false, false) | (false, true, false) => 0,
-        (false, false, true) => RECOVER,
-        _ => {
-            eprintln!("lab51: plc51.on, pli51.on and recover51.on are exclusive; all stay off");
-            0
+    let (mut change, mut found) = (0, 0);
+    for (name, flag) in CHANGES {
+        let balance_only = !matches!(flag, PLC | PLI);
+        // Outside Balance these mean nothing, so they exclude nothing.
+        if (trial || !balance_only) && on(name) {
+            found += 1;
+            change = if balance_only || observe != 0 { flag } else { 0 };
         }
-    };
-    FLAGS.store(observe | change, Release);
+    }
+    (observe | if found == 1 { change } else { 0 }, found > 1)
+}
+
+/// Before the session exists, for the request that creates it: will `540p51`
+/// run? `start` decides again for everything that comes after.
+pub(crate) fn asks_for_panel(trial: bool) -> bool {
+    trial && read(Path::new(DIR), trial).0 & SIZE != 0
+}
+
+/// Right after `start`. The request that created the session already decided on
+/// `540p51`; the markers may have changed since. If it named 960x540, no other
+/// change may join, whatever the markers say now. If it did not, this is not 540p.
+pub(crate) fn settle_panel(asked: bool) {
+    let flags = FLAGS.load(Relaxed);
+    let settled = if asked { flags & OBSERVE | SIZE } else { flags & !SIZE };
+    if asked && flags != settled {
+        eprintln!("lab51: the markers changed while connecting; only 540p51 runs");
+        CONFLICT.store(true, Relaxed);
+    }
+    FLAGS.store(settled, Release);
+}
+
+/// The decoder did not take its low-delay mode, and without it it holds pictures
+/// at that size. The other changes stay off.
+pub(crate) fn withdraw_panel() {
+    FLAGS.fetch_and(!SIZE, Release);
+}
+
+/// Switches of this session for `stream51.txt`.
+pub(crate) fn describe() -> String {
+    let flags = FLAGS.load(Relaxed);
+    let mut out = format!("observe51={}\n", flags & OBSERVE);
+    for (name, flag) in CHANGES {
+        out += &format!("{}={}\n", name.trim_end_matches(".on"), u8::from(flags & flag != 0));
+    }
+    out + &format!("conflict={}\n", u8::from(CONFLICT.load(Relaxed)))
 }
 
 #[inline]
@@ -127,6 +191,19 @@ pub(crate) fn defer_pli() -> bool {
 #[inline]
 pub(crate) fn recover() -> bool {
     has(RECOVER)
+}
+/// The size to ask for on the control channel, None = the usual one.
+#[inline]
+pub(crate) fn panel() -> Option<(u32, u32)> {
+    has(SIZE).then_some(PANEL)
+}
+#[inline]
+pub(crate) fn audio() -> bool {
+    has(AUDIO)
+}
+#[inline]
+pub(crate) fn vsync() -> bool {
+    has(VSYNC)
 }
 
 pub(crate) fn reask_kept() {
@@ -232,6 +309,13 @@ pub(crate) fn force_recover(on: bool) {
     if on { FLAGS.fetch_or(RECOVER, Release) } else { FLAGS.fetch_and(!RECOVER, Release) };
 }
 
+/// Runs one of the new trials alone, for the tests of its module.
+#[cfg(test)]
+pub(crate) fn force_trial(name: &str) {
+    start(false, false);
+    FLAGS.store(CHANGES.iter().find(|(n, _)| *n == name).unwrap().1, Release);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +397,75 @@ mod tests {
                 assert_eq!(FLAGS.load(Relaxed), 0, "{names:?} balance={trial}");
             }
         }
+        start(false, false);
+    }
+
+    /// Every combination of the seven markers, in and out of Balance.
+    #[test]
+    fn one_change_at_a_time_and_the_new_ones_only_in_balance() {
+        let _lock = lock();
+        let dir = Markers::new("seven", &[]);
+        for mask in 0..128u8 {
+            let here = |i: usize| mask >> i & 1 != 0;
+            for (i, name) in CHANGES.iter().map(|c| c.0).chain(["observe51.on"]).enumerate() {
+                let path = dir.0.join(name);
+                if here(i) { std::fs::write(path, "").unwrap() } else { let _ = std::fs::remove_file(path); }
+            }
+            for trial in [false, true] {
+                start_in(&dir.0, true, trial);
+                let asked: Vec<usize> = (0..6).filter(|i| here(*i) && (trial || *i < 2)).collect();
+                let expected = match asked[..] {
+                    [i] if i >= 2 || here(6) => CHANGES[i].1,
+                    _ => 0,
+                };
+                assert_eq!(FLAGS.load(Relaxed), expected | u8::from(here(6)), "{mask:07b} {trial}");
+                assert_eq!(CONFLICT.load(Relaxed), asked.len() > 1, "{mask:07b} {trial}");
+                assert_eq!(panel(), (expected == SIZE).then_some((960, 540)));
+                assert_eq!((audio(), vsync()), (expected == AUDIO, expected == VSYNC));
+                // Nothing is left for a session that is not Lab, home or observed.
+                start_in(&dir.0, false, trial);
+                assert_eq!((FLAGS.load(Relaxed), CONFLICT.load(Relaxed), panel()), (0, false, None));
+            }
+        }
+    }
+
+    /// The marker is changed between the request and the RTC session.
+    #[test]
+    fn a_session_requested_at_540_never_mixes_with_another_change() {
+        let _lock = lock();
+        let dir = Markers::new("settled", &[]);
+        let sets: [&[&str]; 8] = [
+            &[], &["540p51.on"], &["audio51.on"], &["vsync51.on"], &["recover51.on"],
+            &["540p51.on", "audio51.on"], &["observe51.on", "plc51.on"], &["observe51.on", "pli51.on"],
+        ];
+        for names in sets {
+            for file in CHANGES.iter().map(|c| c.0).chain(["observe51.on"]) {
+                let path = dir.0.join(file);
+                if names.contains(&file) { std::fs::write(path, "").unwrap() } else { let _ = std::fs::remove_file(path); }
+            }
+            let observe = u8::from(names.contains(&"observe51.on"));
+            start_in(&dir.0, true, true);
+            settle_panel(true);
+            assert_eq!(FLAGS.load(Relaxed), SIZE | observe, "{names:?}");
+            assert_eq!(CONFLICT.load(Relaxed), names != ["540p51.on"], "{names:?}");
+            withdraw_panel();
+            assert_eq!(FLAGS.load(Relaxed), observe, "{names:?}: the rest stays off");
+            start_in(&dir.0, true, true);
+            let before = FLAGS.load(Relaxed);
+            settle_panel(false);
+            assert_eq!(FLAGS.load(Relaxed), before & !SIZE, "{names:?}");
+        }
+        start(false, false);
+    }
+
+    #[test]
+    fn a_withdrawn_request_leaves_the_other_switches() {
+        let _lock = lock();
+        let dir = Markers::new("withdrawn", &["observe51.on", "540p51.on"]);
+        start_in(&dir.0, true, true);
+        assert!(panel().is_some() && describe().contains("540p51=1\n"));
+        withdraw_panel();
+        assert!(panel().is_none() && enabled() && describe().contains("540p51=0\n"));
         start(false, false);
     }
 

@@ -1,4 +1,5 @@
 use rtc::data_channel::RTCDataChannelId;
+use crate::pipeline::recovery::lab51;
 use crate::streaming::video::{STREAM_HEIGHT, STREAM_WIDTH};
 use crate::api::streaming::rtc::peer::FeedbackPeer as RTCPeerConnection;
 use serde_json::{Value, json};
@@ -35,9 +36,9 @@ pub(in crate::api_xbox::streaming) fn handle_data_channel_message(
     if let Some(mut control_channel) = pc.data_channel(ids.control) {
         let _ = control_channel.send_text(authorization_request().to_string());
         let _ = control_channel.send_text(gamepad_changed(0, true).to_string());
-        let _ = control_channel.send_text(
-            video_preference(STREAM_WIDTH, STREAM_HEIGHT, video_fps).to_string(),
-        );
+        let (width, height) = asked_size();
+        let sent = control_channel.send_text(video_preference(width, height, video_fps).to_string());
+        crate::pipeline::recovery::stream51::channel_asked(lab51::panel().is_some() && sent.is_ok());
     }
     if let Some(mut message_channel) = pc.data_channel(ids.message) {
         for message in startup_messages(video_fps) {
@@ -45,6 +46,11 @@ pub(in crate::api_xbox::streaming) fn handle_data_channel_message(
         }
     }
     *handshake_stage = HandshakeStage::Ready;
+}
+
+/// 1280x720, or 960x540 in a Lab session with `540p51.on`. Both are 16:9.
+fn asked_size() -> (u32, u32) {
+    lab51::panel().unwrap_or((STREAM_WIDTH, STREAM_HEIGHT))
 }
 
 pub(in crate::api_xbox::streaming) fn parse_server_video_size(
@@ -160,7 +166,7 @@ pub fn dimensions_changed_message(width: u32, height: u32) -> Value {
 }
 
 pub fn startup_messages(_video_fps: u32) -> Vec<Value> {
-    let (width, height) = (STREAM_WIDTH, STREAM_HEIGHT);
+    let (width, height) = asked_size();
 
     vec![
         generate_message(

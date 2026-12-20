@@ -127,6 +127,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         // First, so that whatever is built below sees this session's switches.
         let lab = option_env!("XHOME_LAB") == Some("1") && config.quality.observe;
         lab51::start(lab, config.quality.recover_trial());
+        lab51::settle_panel(lab && config.quality.asked_panel);
         let mut video = VideoReceiver::new(config.decoder, direct_output, config.quality, transport.stats.clone())?;
         if config.quality.idr_admission {
             video.decoder.enable_xhome_idr_admission();
@@ -137,7 +138,17 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         // Initialize the RAM-buffered metrics CSV log for this session.
         // It outlives the session so the flush at end sees all rows.
         let epoch = crate::streaming::video::metrics::init_csv_log();
+        // 960x540 only with the decoder's low-delay mode: without it the decoder
+        // holds 8 to 10 pictures at that size, against 5 at 720p.
+        use crate::streaming::video::drain::{LOW_DELAY_ACTIVE, LOW_DELAY_MODE, VIDEODEC_CONFIG};
+        let (mode, videodec) = (LOW_DELAY_MODE.load(Ordering::Relaxed), VIDEODEC_CONFIG.load(Ordering::Relaxed));
+        let accepted = LOW_DELAY_ACTIVE.load(Ordering::Relaxed);
+        if (mode, videodec, accepted) != (2, 2, true) {
+            lab51::withdraw_panel();
+        }
         crate::pipeline::recovery::start_at(lab, epoch);
+        crate::pipeline::recovery::stream51::decoder(mode, videodec, accepted);
+        crate::pipeline::recovery::stream51::header_asked(config.quality.asked_panel);
         // Perf-plan stage 0 probe: log the clocks the app is really running
         // at while streaming (the 444 MHz profile is currently compiled out).
         #[cfg(target_os = "vita")]

@@ -25,6 +25,8 @@ pub(crate) mod recover51;
 pub(crate) mod repair;
 #[path = "lab51.rs"]
 pub(crate) mod lab51;
+#[path = "stream51.rs"]
+pub(crate) mod stream51;
 #[cfg(test)]
 #[path = "downlink_lab.rs"]
 mod downlink_lab;
@@ -460,6 +462,7 @@ pub(crate) fn start(enabled: bool) {
 /// decides between the history and the episodes.
 pub(crate) fn start_at(enabled: bool, epoch: Instant) {
     MODE.store(OFF, Release);
+    stream51::start(enabled);
     let mut guard = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
     let episodes = enabled && lab51::enabled();
     // Free the previous one before taking memory for the next.
@@ -779,6 +782,7 @@ fn finish(now: u64) -> Option<(Trace, u32)> {
     Some((trace, MISSED.load(Relaxed)))
 }
 pub(crate) fn flush() {
+    stream51::flush();
     let Some((mut trace, missed)) = finish(repair::clock_us(Instant::now())) else {
         return;
     };
