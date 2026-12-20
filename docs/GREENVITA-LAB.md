@@ -2,6 +2,20 @@
 
 Desde 0.5.47-auto.6, greenvita-51 actualiza GreenVita Lab con el mismo identificador `GVLAB0001` y el mismo directorio `ux0:data/greenvita-lab/`. El paquete `greenvita-51.vpk` mantiene esta separación tanto al compilar en local como en GitHub Actions. La aplicación oficial conserva sus propios datos y su icono.
 
+## Pruebas de resolución, audio y pantalla en auto.18
+
+En **Mi consola → Balance**, inicia una sesión sin marcadores para obtener la referencia. Cierra la sesión desde la aplicación y conserva juntos `metrics.csv`, `recovery.csv` y `stream51.txt` de `ux0:data/greenvita-lab/` antes de volver a conectar. El último archivo se actualiza al cierre en Balance. Si la sesión termina a la fuerza o se usa otro perfil, podría quedar un informe anterior.
+
+Para una comparación crea un solo archivo vacío de la tabla en esa carpeta antes de conectar. Mantén los demás experimentos apagados y no cambies los archivos durante la conexión. Comprueba en el informe que `conflict=0` y que se activó la opción elegida. Retira el archivo al terminar y vuelve a conectar para regresar al control.
+
+| Archivo de prueba | Cambia | Qué revisar |
+|---|---|---|
+| `540p51.on` | Solicita 960×540 al crear la sesión y al enviar la preferencia de vídeo. | `asked540_session` y `asked540_channel` prueban la solicitud local. Confirma el resultado con `sps_valid`, `sps_changes`, `sps_first`, `sps_last` y las dimensiones del CSV. |
+| `audio51.on` | Intenta rellenar la reproducción por debajo de 40 ms de cola. Mantiene el reordenamiento de 80 ms y los paquetes originales del grabador. | Compara `audio_empty` y `audio_quiet_ms` de ambos informes, el relleno `audio51_fill_ms` y la cola del CSV. El campo homónimo de vaciados del CSV depende de la observación ampliada. |
+| `vsync51.on` | Pide mostrar la imagen al siguiente refresco en la ruta directa. | Verifica `vsync51_handed`, `vsync51_failed`, `vsync51_gave_up` y `vsync51_no_buffer`. Los contadores de espera y coincidencia de refresco son estimaciones. Una entrega puede reemplazarse antes de ser visible. |
+
+El banco independiente `srtp51.once` activa una medición local de paquetes sintéticos en el próximo arranque de Lab. Guarda `srtp51.csv`. No atribuyas el coste de toda la recepción al descifrado. Evita mezclar esta prueba de arranque con una medición de conexión.
+
 ## Identidad visual
 
 Abre la [guía de estilo](identidad.html) en un navegador desde una copia local del proyecto. Los dos SVG originales están en [assets/brand](../assets/brand/). El símbolo se exporta con escala uniforme. Para regenerar el icono, los dos recursos de LiveArea y la cabecera, ejecuta `node tools/brand.mjs` con Node 22.2 o posterior y Chrome o Chromium. Puedes especificar la ruta del navegador con la variable `CHROME`. Los PNG están incluidos en el repositorio y no se rasterizan en la Vita.
