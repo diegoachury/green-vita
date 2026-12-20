@@ -5,12 +5,15 @@
 //! avoiding filesystem I/O during the hot path.
 //!
 //! CSV is written to ux0:data/greenvita-lab/metrics.csv at session teardown.
+//! The three sessions before it stay next to it as metrics.1.csv (the previous
+//! one), metrics.2.csv and metrics.3.csv. A session without rows changes nothing.
 //! During the session, zero touches ux0:.
 
 use super::metrics::{MetricsSnapshot, drain_metrics, reset_session_metrics};
-use std::io::Write;
-use std::sync::{Arc, Mutex};
-
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 /// Extra per-tick values that live on the video receiver rather than in METRICS.
 #[derive(Default)]
@@ -47,9 +50,115 @@ pub(crate) struct RowExtras {
     pub(crate) waiting_keyframe: bool,
     pub(crate) drops: u64,
     pub(crate) decode_errors: u64,
+    /// xHome quality preset: 0 legacy/custom or another service, 1 Default,
+    /// 2 Balance, 3 Extreme.
+    pub(crate) xhome_preset: u8,
+    /// Received and sent rates of this sample.
+    pub(crate) rx_kbps: u64,
+    pub(crate) tx_kbps: u64,
+    pub(crate) twcc_interval_ms: u64,
+    /// Length of this sample.
+    pub(crate) sample_ms: u64,
 }
 
 const MAX_ROWS: usize = 20_000;
+
+const DIR: &str = "ux0:data/greenvita-lab";
+/// The kept sessions, newest first.
+const SLOTS: [&str; 4] = ["metrics.csv", "metrics.1.csv", "metrics.2.csv", "metrics.3.csv"];
+/// The session being written. It takes a slot's name only once complete.
+const TEMP: &str = "metrics.tmp";
+/// The oldest session while a rotation runs, so a rollback can restore it.
+const RETIRED: &str = "metrics.old";
+
+/// The file operations a flush needs, so the tests can make each one fail.
+trait Storage {
+    /// Creates a file that does not exist yet.
+    fn create(&self, path: &Path) -> io::Result<Box<dyn Write>>;
+    /// Callers never name an existing `to`: on the Vita that rename fails.
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    fn remove(&self, path: &Path) -> io::Result<()>;
+    fn exists(&self, path: &Path) -> io::Result<bool>;
+}
+
+struct Disk;
+
+impl Storage for Disk {
+    fn create(&self, path: &Path) -> io::Result<Box<dyn Write>> {
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+        Ok(Box::new(file))
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        std::fs::rename(from, to)
+    }
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_file(path)
+    }
+    fn exists(&self, path: &Path) -> io::Result<bool> {
+        path.try_exists()
+    }
+}
+
+fn remove_if_present(disk: &impl Storage, path: &Path) -> io::Result<()> {
+    if disk.exists(path)? { disk.remove(path) } else { Ok(()) }
+}
+
+/// Moves the complete temporary file to metrics.csv and every older session
+/// one slot down. Each rename goes to a free name. If one fails, the ones
+/// already done are undone, newest first, so metrics.csv is again the last
+/// good session.
+fn publish(disk: &impl Storage, dir: &Path) -> io::Result<()> {
+    let slots = SLOTS.map(|name| dir.join(name));
+    let oldest = &slots[SLOTS.len() - 1];
+    let retired = dir.join(RETIRED);
+    // Left by a rotation that was cut short (power loss): it is still the
+    // oldest session if its slot is free, otherwise it was on its way out.
+    if disk.exists(&retired)? {
+        if disk.exists(oldest)? {
+            disk.remove(&retired)?;
+        } else {
+            disk.rename(&retired, oldest)?;
+        }
+    }
+
+    // Sessions only move down to the first free slot; the oldest one leaves
+    // only when every slot is taken.
+    let mut free = SLOTS.len();
+    for (i, slot) in slots.iter().enumerate() {
+        if !disk.exists(slot)? {
+            free = i;
+            break;
+        }
+    }
+    let mut moves: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(SLOTS.len() + 1);
+    if free == SLOTS.len() {
+        free -= 1;
+        moves.push((oldest.clone(), retired.clone()));
+    }
+    for i in (0..free).rev() {
+        moves.push((slots[i].clone(), slots[i + 1].clone()));
+    }
+    moves.push((dir.join(TEMP), slots[0].clone()));
+
+    for (done, (from, to)) in moves.iter().enumerate() {
+        if let Err(error) = disk.rename(from, to) {
+            for (from, to) in moves[..done].iter().rev() {
+                // Stop at the first failure: going on would need a taken name.
+                // Every session still exists, at most one slot further down.
+                if let Err(undo) = disk.rename(to, from) {
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!("publish: {error}; rollback: {undo}"),
+                    ));
+                }
+            }
+            return Err(error);
+        }
+    }
+    // The new session is in place; a leftover here is handled next time.
+    let _ = remove_if_present(disk, &retired);
+    Ok(())
+}
 
 /// RAM-buffered CSV log for a streaming session.
 /// Rows are accumulated at 1 Hz from status() and flushed once at session end.
@@ -81,71 +190,78 @@ impl MetricsCsvLog {
             self.dropped_rows += 1;
             return false;
         }
-        let t_s = self.started_at.elapsed().as_secs();
-        let row = row(t_s, snapshot, extras);
+        let row = row(self.started_at.elapsed(), snapshot, extras);
         buffer.push(row);
         true
     }
 
-    /// Flush the entire buffer to ux0:data/greenvita-lab/metrics.csv.
-    /// Must be called once at session end (from RtcWorker::drop).
-    /// Tolerant of path being unavailable (off-device: silently skip).
+    /// Write the session to ux0:data/greenvita-lab/metrics.csv, keeping the
+    /// three before it. Must be called once at session end (from RtcWorker::drop).
+    /// On failure the earlier sessions stay and this one is lost.
     pub(crate) fn flush(&self) {
-        let buffer = self.rows.lock().unwrap_or_else(|_| panic!("metrics_csv_log flush mutex poisoned"));
-        let path = std::path::Path::new("ux0:data/greenvita-lab/metrics.csv");
-        // Ensure directory exists (no-op if already exists on-device; off-device will fail)
-        let _ = std::fs::create_dir_all("ux0:data/greenvita-lab");
-        // Build the full CSV content once: header + all rows + footer
-        let duration_s = self.started_at.elapsed().as_secs();
-        let footer = format!(
-            "// session_duration_s={}, total_rows={}, dropped_rows={}",
-            duration_s,
-            buffer.len(),
-            self.dropped_rows
-        );
-        let rows_content: String = buffer
-            .iter()
-            .map(|row| format!("{row}\n"))
-            .collect();
-        let content = format!("{}\n{rows_content}{footer}\n", header());
-        // Try writing the full content; on failure, fallback to OpenOptions then eprintln
-        match std::fs::write(path, &content) {
-            Ok(()) => {
-                eprintln!("Metrics CSV flushed: {} rows + {} dropped", buffer.len(), self.dropped_rows);
-            }
-            Err(e1) => {
-                // Fallback: try OpenOptions path
-                if let Ok(mut file) = std::fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(path)
-                {
-                    let _ = writeln!(file, "{}", header());
-                    for row in buffer.iter() {
-                        let _ = writeln!(file, "{row}");
-                    }
-                    let _ = writeln!(file, "// session_duration_s={}, total_rows={}, dropped_rows={}", duration_s, buffer.len(), self.dropped_rows);
-                    let _ = file.sync_data();
-                    eprintln!("Metrics CSV flushed: {} rows + {} dropped (via fallback)", buffer.len(), self.dropped_rows);
-                } else {
-                    eprintln!("Metrics CSV: path unavailable, skipping flush (off-device build); write error: {e1}");
-                }
-            }
+        let dir = Path::new(DIR);
+        if self.rows.lock().unwrap_or_else(PoisonError::into_inner).is_empty() {
+            return;
         }
+        // An unusable directory shows up as the error of creating the file.
+        let _ = std::fs::create_dir_all(dir);
+        match self.flush_to(&Disk, dir) {
+            Ok(rows) => eprintln!("Metrics CSV flushed: {rows} rows + {} dropped", self.dropped_rows),
+            Err(e) => eprintln!("Metrics CSV not saved, earlier sessions kept: {e}"),
+        }
+    }
+
+    /// Writes the temporary file and publishes it; returns the rows written.
+    /// No existing CSV is touched before the temporary file is complete, and
+    /// the temporary file never outlives a failure (unless removing it fails).
+    fn flush_to(&self, disk: &impl Storage, dir: &Path) -> io::Result<usize> {
+        let rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        if rows.is_empty() {
+            return Ok(0);
+        }
+        let temp = dir.join(TEMP);
+        // Removed rather than truncated: the Vita may keep the old tail.
+        remove_if_present(disk, &temp)?;
+        let file = disk.create(&temp)?;
+        // write_session closes the file, which the Vita needs before a rename
+        // or a removal.
+        let result = self.write_session(file, &rows).and_then(|()| publish(disk, dir));
+        if result.is_err() {
+            let _ = remove_if_present(disk, &temp);
+        }
+        result.map(|()| rows.len())
+    }
+
+    /// Header, rows and footer, one line at a time. No fsync: Vita newlib
+    /// does not guarantee it.
+    fn write_session(&self, file: Box<dyn Write>, rows: &[String]) -> io::Result<()> {
+        let mut out = BufWriter::new(file);
+        writeln!(out, "{}", header())?;
+        for row in rows {
+            writeln!(out, "{row}")?;
+        }
+        writeln!(
+            out,
+            "// session_duration_s={}, total_rows={}, dropped_rows={}",
+            self.started_at.elapsed().as_secs(),
+            rows.len(),
+            self.dropped_rows
+        )?;
+        out.flush()
     }
 }
 
 /// Number of CSV columns.
-pub(crate) const COLUMNS: usize = 181;
+pub(crate) const COLUMNS: usize = 187;
 
 /// The CSV columns of one row, name next to value: the header, the row
 /// writer and the tests all come from this one list, so names and values
 /// cannot drift apart. Add a metric's column here (scripts read by name).
-fn columns(t_s: u64, s: &MetricsSnapshot, x: &RowExtras) -> [(&'static str, i64); COLUMNS] {
+/// `elapsed` is the monotonic time since the session started: t_s and
+/// session_elapsed_ms are the same reading in seconds and milliseconds.
+fn columns(elapsed: Duration, s: &MetricsSnapshot, x: &RowExtras) -> [(&'static str, i64); COLUMNS] {
     [
-        ("t_s", t_s as i64),
+        ("t_s", elapsed.as_secs() as i64),
         ("rtp_assembly_sum_us", s.rtp_assembly_sum_us as i64),
         ("rtp_assembly_count", s.rtp_assembly_count as i64),
         ("rtp_assembly_max_us", s.rtp_assembly_max_us as i64),
@@ -326,20 +442,27 @@ fn columns(t_s: u64, s: &MetricsSnapshot, x: &RowExtras) -> [(&'static str, i64)
         ("auto_next_cap_kbps", x.auto_next_cap as i64),
         ("auto_pressure", i64::from(x.auto_pressure)),
         ("auto_local", i64::from(x.auto_local)),
+        // 0 legacy/custom or another service, 1 Default, 2 Balance, 3 Extreme.
+        ("xhome_preset", i64::from(x.xhome_preset)),
+        ("session_elapsed_ms", elapsed.as_millis() as i64),
+        ("rx_kbps", x.rx_kbps as i64),
+        ("tx_kbps", x.tx_kbps as i64),
+        ("twcc_interval_ms", x.twcc_interval_ms as i64),
+        ("sample_ms", x.sample_ms as i64),
     ]
 }
 
 /// The CSV header line.
 pub(crate) fn header() -> String {
-    columns(0, &MetricsSnapshot::default(), &RowExtras::default())
+    columns(Duration::ZERO, &MetricsSnapshot::default(), &RowExtras::default())
         .iter()
         .map(|(name, _)| *name)
         .collect::<Vec<_>>()
         .join(",")
 }
 
-fn row(t_s: u64, snapshot: &MetricsSnapshot, extras: &RowExtras) -> String {
-    columns(t_s, snapshot, extras)
+fn row(elapsed: Duration, snapshot: &MetricsSnapshot, extras: &RowExtras) -> String {
+    columns(elapsed, snapshot, extras)
         .iter()
         .map(|(_, value)| value.to_string())
         .collect::<Vec<_>>()
@@ -352,11 +475,291 @@ mod tests {
     #[test]
     fn header_and_row_have_the_same_columns() {
         let header = header();
-        let row = row(0, &MetricsSnapshot::default(), &RowExtras::default());
+        let row = row(Duration::ZERO, &MetricsSnapshot::default(), &RowExtras::default());
         assert_eq!(header.split(',').count(), COLUMNS);
         assert_eq!(row.split(',').count(), COLUMNS);
         assert!(header.starts_with("t_s,"));
-        assert!(header.ends_with(",requested_cap_kbps,auto_next_cap_kbps,auto_pressure,auto_local"));
+        assert!(header.ends_with(",requested_cap_kbps,auto_next_cap_kbps,auto_pressure,auto_local,xhome_preset,session_elapsed_ms,rx_kbps,tx_kbps,twcc_interval_ms,sample_ms"));
+        // The 181 columns from before these six keep their places.
+        assert_eq!(header.split(',').position(|name| name == "auto_local"), Some(180));
+    }
+
+    #[test]
+    fn added_columns_line_up_by_name_and_default_to_zero() {
+        let extras = RowExtras {
+            xhome_preset: 3,
+            rx_kbps: 11_001,
+            tx_kbps: 202,
+            twcc_interval_ms: 53,
+            sample_ms: 1_004,
+            ..RowExtras::default()
+        };
+        let header = header();
+        let value = |row: &str, name: &str| -> String {
+            let at = header.split(',').position(|n| n == name).unwrap();
+            row.split(',').nth(at).unwrap().to_string()
+        };
+        let set = row(Duration::from_millis(61_987), &MetricsSnapshot::default(), &extras);
+        let unset = row(Duration::ZERO, &MetricsSnapshot::default(), &RowExtras::default());
+        assert_eq!(value(&set, "t_s"), "61");
+        for (name, expected) in [
+            ("xhome_preset", "3"),
+            ("session_elapsed_ms", "61987"),
+            ("rx_kbps", "11001"),
+            ("tx_kbps", "202"),
+            ("twcc_interval_ms", "53"),
+            ("sample_ms", "1004"),
+        ] {
+            assert_eq!(value(&set, name), expected, "{name}");
+            assert_eq!(value(&unset, name), "0", "{name}");
+        }
+    }
+
+    /// A directory of its own per test, removed at the end.
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(test: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("metrics-log-{}-{test}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn read(&self, name: &str) -> String {
+            std::fs::read_to_string(self.0.join(name)).unwrap()
+        }
+        fn put(&self, name: &str, content: &str) {
+            std::fs::write(self.0.join(name), content).unwrap();
+        }
+        /// Every file with its content, by name.
+        fn files(&self) -> Vec<(String, String)> {
+            let mut files: Vec<_> = std::fs::read_dir(&self.0)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .map(|name| (name.clone(), self.read(&name)))
+                .collect();
+            files.sort();
+            files
+        }
+        fn names(&self) -> Vec<String> {
+            self.files().into_iter().map(|(name, _)| name).collect()
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Real files under the Vita's rules (no rename onto an existing name),
+    /// with failures on demand.
+    #[derive(Default)]
+    struct TestDisk {
+        /// Bytes the file accepts before its writes fail.
+        capacity: Option<usize>,
+        fail_flush: bool,
+        /// Renames that fail, counted from 0.
+        fail_renames: Vec<usize>,
+        renames: std::cell::Cell<usize>,
+    }
+
+    struct TestFile {
+        file: Box<dyn Write>,
+        left: Option<usize>,
+        fail_flush: bool,
+    }
+
+    impl Write for TestFile {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let Some(left) = self.left else { return self.file.write(buf) };
+            if left == 0 {
+                return Err(io::Error::other("disk full"));
+            }
+            let n = self.file.write(&buf[..buf.len().min(left)])?;
+            self.left = Some(left - n);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if self.fail_flush {
+                return Err(io::Error::other("flush failed"));
+            }
+            self.file.flush()
+        }
+    }
+
+    impl Storage for TestDisk {
+        fn create(&self, path: &Path) -> io::Result<Box<dyn Write>> {
+            Ok(Box::new(TestFile {
+                file: Disk.create(path)?,
+                left: self.capacity,
+                fail_flush: self.fail_flush,
+            }))
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            let n = self.renames.replace(self.renames.get() + 1);
+            if self.fail_renames.contains(&n) {
+                return Err(io::Error::other(format!("rename {n} failed")));
+            }
+            if Disk.exists(to)? {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            Disk.rename(from, to)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            Disk.remove(path)
+        }
+        fn exists(&self, path: &Path) -> io::Result<bool> {
+            Disk.exists(path)
+        }
+    }
+
+    fn session(rows: &[&str]) -> MetricsCsvLog {
+        let log = MetricsCsvLog::new();
+        log.rows.lock().unwrap().extend(rows.iter().map(|row| row.to_string()));
+        log
+    }
+
+    /// Four slots holding s3 (newest) to s0 (oldest).
+    fn full(test: &str) -> TestDir {
+        let dir = TestDir::new(test);
+        for (i, slot) in SLOTS.iter().enumerate() {
+            dir.put(slot, &format!("s{}", 3 - i));
+        }
+        dir
+    }
+
+    #[test]
+    fn saved_file_has_header_rows_and_footer() {
+        let dir = TestDir::new("format");
+        let mut log = MetricsCsvLog::new();
+        let extras = RowExtras { xhome_preset: 2, ..RowExtras::default() };
+        assert!(log.write_row(&MetricsSnapshot::default(), &extras));
+        assert!(log.write_row(&MetricsSnapshot::default(), &extras));
+        log.dropped_rows = 4;
+        assert_eq!(log.flush_to(&TestDisk::default(), &dir.0).unwrap(), 2);
+        assert_eq!(dir.names(), ["metrics.csv"]);
+        let text = dir.read("metrics.csv");
+        assert!(text.ends_with(", total_rows=2, dropped_rows=4\n"), "{text}");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0], header());
+        for line in &lines[1..3] {
+            let fields: Vec<&str> = line.split(',').collect();
+            assert_eq!(fields.len(), COLUMNS);
+            assert_eq!(fields[181], "2");
+            let ms: u64 = fields[182].parse().unwrap();
+            assert_eq!(fields[0], (ms / 1000).to_string());
+        }
+        assert!(lines[3].starts_with("// session_duration_s="));
+    }
+
+    #[test]
+    fn six_sessions_leave_the_last_four_in_order() {
+        let dir = TestDir::new("order");
+        for n in 0..6 {
+            session(&[&format!("session{n}")]).flush_to(&TestDisk::default(), &dir.0).unwrap();
+        }
+        let mut names = SLOTS.map(String::from);
+        names.sort();
+        assert_eq!(dir.names(), names);
+        for (slot, n) in SLOTS.iter().zip([5, 4, 3, 2]) {
+            assert_eq!(dir.read(slot).lines().nth(1), Some(format!("session{n}").as_str()), "{slot}");
+        }
+    }
+
+    #[test]
+    fn empty_session_changes_nothing() {
+        let dir = full("empty");
+        let before = dir.files();
+        let disk = TestDisk::default();
+        assert_eq!(session(&[]).flush_to(&disk, &dir.0).unwrap(), 0);
+        assert_eq!(dir.files(), before);
+        assert_eq!(disk.renames.get(), 0);
+    }
+
+    #[test]
+    fn failed_write_keeps_every_session() {
+        let dir = full("write");
+        let before = dir.files();
+        // More than BufWriter holds, so the failure comes from a row.
+        let long = "1".repeat(20_000);
+        let disk = TestDisk { capacity: Some(9_000), ..TestDisk::default() };
+        let error = session(&[&long, &long]).flush_to(&disk, &dir.0).unwrap_err();
+        assert_eq!(error.to_string(), "disk full");
+        assert_eq!(dir.files(), before);
+        assert_eq!(disk.renames.get(), 0);
+    }
+
+    #[test]
+    fn failed_flush_keeps_every_session() {
+        let dir = full("flush");
+        let before = dir.files();
+        // The buffered tail does not fit, then the file's own flush fails.
+        for disk in [
+            TestDisk { capacity: Some(10), ..TestDisk::default() },
+            TestDisk { fail_flush: true, ..TestDisk::default() },
+        ] {
+            assert!(session(&["new"]).flush_to(&disk, &dir.0).is_err());
+            assert_eq!(dir.files(), before);
+            assert_eq!(disk.renames.get(), 0);
+        }
+    }
+
+    #[test]
+    fn failed_publication_rolls_back_at_every_step() {
+        let dir = full("publish");
+        let before = dir.files();
+        // Retire the oldest, three moves down, then the new session.
+        for n in 0..5 {
+            let disk = TestDisk { fail_renames: vec![n], ..TestDisk::default() };
+            let error = session(&["new"]).flush_to(&disk, &dir.0).unwrap_err();
+            assert_eq!(error.to_string(), format!("rename {n} failed"));
+            assert_eq!(dir.files(), before, "rename {n}");
+        }
+        session(&["new"]).flush_to(&TestDisk::default(), &dir.0).unwrap();
+        assert_eq!(dir.read("metrics.1.csv"), "s3");
+        assert_eq!(dir.read("metrics.3.csv"), "s1");
+    }
+
+    #[test]
+    fn failed_rollback_loses_no_session_and_the_next_flush_recovers() {
+        let dir = full("rollback");
+        // Publishing fails, and so does the first step back.
+        let disk = TestDisk { fail_renames: vec![4, 5], ..TestDisk::default() };
+        let error = session(&["lost"]).flush_to(&disk, &dir.0).unwrap_err().to_string();
+        assert!(error.contains("rename 4 failed") && error.contains("rename 5 failed"), "{error}");
+        assert_eq!(dir.read("metrics.1.csv"), "s3");
+        assert_eq!(dir.read("metrics.2.csv"), "s2");
+        assert_eq!(dir.read("metrics.3.csv"), "s1");
+        assert_eq!(dir.read(RETIRED), "s0");
+        assert!(!dir.names().contains(&TEMP.to_string()));
+
+        session(&["new"]).flush_to(&TestDisk::default(), &dir.0).unwrap();
+        assert_eq!(dir.read("metrics.csv").lines().nth(1), Some("new"));
+        assert_eq!(dir.read("metrics.1.csv"), "s3");
+        assert_eq!(dir.read("metrics.3.csv"), "s1");
+        assert_eq!(dir.names().len(), SLOTS.len());
+    }
+
+    #[test]
+    fn leftovers_of_a_cut_rotation_are_resolved() {
+        // Power was lost right after the oldest session was retired.
+        let dir = TestDir::new("leftovers");
+        for (name, content) in [("metrics.csv", "s3"), ("metrics.1.csv", "s2"), ("metrics.2.csv", "s1")] {
+            dir.put(name, content);
+        }
+        dir.put(RETIRED, "s0");
+        dir.put(TEMP, &"partial".repeat(10_000));
+        // The restore is rename 0; failing the next one shows s0 back in its slot.
+        let disk = TestDisk { fail_renames: vec![1], ..TestDisk::default() };
+        assert!(session(&["new"]).flush_to(&disk, &dir.0).is_err());
+        assert_eq!(dir.files(), full("leftovers-expected").files());
+
+        session(&["new"]).flush_to(&TestDisk::default(), &dir.0).unwrap();
+        assert!(!dir.read("metrics.csv").contains("partial"));
+        assert_eq!(dir.read("metrics.1.csv"), "s3");
+        assert_eq!(dir.names().len(), SLOTS.len());
     }
 
     #[test]
@@ -374,7 +777,7 @@ mod tests {
             q_us: -1000,
             ..MetricsSnapshot::default()
         };
-        let row = row(0, &snapshot, &RowExtras::default());
+        let row = row(Duration::ZERO, &snapshot, &RowExtras::default());
         assert!(row.contains("-1000"), "row: {row}");
     }
 
@@ -426,7 +829,7 @@ mod tests {
             "drained q_us_max must carry the peak"
         );
 
-        let row = row(0, &snapshot, &RowExtras::default());
+        let row = row(Duration::ZERO, &snapshot, &RowExtras::default());
         let header = header();
         let header: Vec<&str> = header.split(',').collect();
         let fields: Vec<&str> = row.split(',').collect();

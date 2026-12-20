@@ -5,6 +5,8 @@ pub(crate) mod next_cap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Profile {
+    /// CSV code, zero outside a named xHome configuration.
+    pub preset: u8,
     pub cap_kbps: u32,
     pub observe: bool,
     pub active: bool,
@@ -75,6 +77,7 @@ impl Profile {
             _ => 0,
         };
         Self {
+            preset: 0,
             cap_kbps: if active {
                 if manual == 0 { 5000 } else { manual.min(5000) }
             } else {
@@ -91,6 +94,75 @@ impl Profile {
             cap_advice: false,
             advice_ceiling: 0,
         }
+    }
+}
+
+/// A preset overlays only the next home connection. Default retains the
+/// existing manual settings, including explicit TWCC and lower bitrate caps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Preset {
+    #[default]
+    Default = 1,
+    Balance = 2,
+    Extreme = 3,
+}
+
+impl Preset {
+    pub fn read(name: Option<&str>) -> Self {
+        match name {
+            Some("Balance") => Self::Balance,
+            Some("Extreme") => Self::Extreme,
+            _ => Self::Default,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Balance => "Balance",
+            Self::Extreme => "Extreme",
+        }
+    }
+
+    pub fn step(self, back: bool) -> Self {
+        let all = [Self::Default, Self::Balance, Self::Extreme];
+        all[(self as usize + if back { 1 } else { 0 }) % 3]
+    }
+
+    pub fn ceiling(self, manual: u32) -> u32 {
+        let limit = match self {
+            Self::Default => return manual,
+            Self::Balance => 5000,
+            Self::Extreme => 2500,
+        };
+        if manual == 0 { limit } else { limit.min(manual) }
+    }
+}
+
+impl Profile {
+    pub fn with_preset(mut self, preset: Preset, home: bool, lab_build: bool) -> Self {
+        if !home {
+            return self;
+        }
+        if preset != Preset::Default {
+            // New connections start clean: do not combine with the failed
+            // priority, admission, arrival deadline or short press trials.
+            self = Self::select(true, preset.ceiling(self.cap_kbps), true, true, self.lab_kbps);
+            self.safe_recovery = lab_build;
+        }
+        self.preset = preset as u8;
+        self
+    }
+
+    /// Only Extreme changes feedback pacing. Budget a nominal 100 bytes
+    /// per report against 5% of observed media throughput. This is a proxy,
+    /// not an uplink estimate. Keep the tested cadence on silence.
+    pub fn feedback_ms(self, video_kbps: u64) -> u64 {
+        if self.preset != Preset::Extreme as u8 || video_kbps == 0 {
+            return 60;
+        }
+        16_000_u64.div_ceil(video_kbps).clamp(50, 100)
     }
 }
 
@@ -125,6 +197,56 @@ impl Timing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn named_presets_are_reversible_and_missing_settings_are_safe() {
+        use Preset::*;
+        assert_eq!(Preset::read(None), Default);
+        assert_eq!(Preset::read(Some("other")), Default);
+        assert_eq!(Default.step(false), Balance);
+        assert_eq!(Default.step(true), Extreme);
+        for p in [Default, Balance, Extreme] {
+            assert_eq!(p.step(true).step(false), p);
+            assert_eq!(Preset::read(Some(p.name())), p);
+            let cloud = Profile::select(false, 8000, true, true, 2500);
+            assert_eq!(cloud.with_preset(p, false, true), cloud);
+        }
+    }
+
+    #[test]
+    fn named_profiles_do_not_leak_other_experiments_or_exceed_manual_cap() {
+        for (manual, balance, extreme) in [(0,5000,2500),(8000,5000,2500),(3500,3500,2500),(500,500,500)] {
+            let mut start = Profile::select(true, manual, true, false, 1500);
+            start.idr_admission = true;
+            start.input_priority = true;
+            start.arrival_deadlines = true;
+            start.input_edges = true;
+            start.cap_advice = true;
+            assert_eq!(start.with_preset(Preset::Default, true, true), Profile {preset:1,..start});
+            for (p, expected) in [(Preset::Balance, balance), (Preset::Extreme, extreme)] {
+                for lab in [true, false] {
+                    let selected = start.with_preset(p, true, lab).with_accepted_cap(100);
+                    assert_eq!(selected.cap_kbps, expected);
+                    assert!(selected.active && selected.observe);
+                    assert_eq!(selected.lab_kbps, 1500);
+                    assert_eq!(selected.safe_recovery, lab);
+                    assert!(!selected.idr_admission && !selected.input_priority);
+                    assert!(!selected.arrival_deadlines && !selected.input_edges && !selected.cap_advice);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn feedback_cadence_has_a_floor_and_does_not_starve() {
+        let base = Profile::default();
+        for rate in [0, 1, 160, 200, 320, 5000, u64::MAX] {
+            assert_eq!(base.feedback_ms(rate), 60);
+            assert_eq!(base.with_preset(Preset::Balance,true,true).feedback_ms(rate),60);
+        }
+        let e = base.with_preset(Preset::Extreme, true, true);
+        assert_eq!([0,1,160,200,320,5000,u64::MAX].map(|k|e.feedback_ms(k)),[60,100,100,80,50,50,50]);
+    }
+
     #[test]
     fn priority_never_implied_by_diagnostics_or_adaptation() {
         for mask in 0..8 {

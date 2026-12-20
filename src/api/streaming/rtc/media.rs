@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use crate::streaming::video::metrics::{drain_metrics, METRICS};
 
 const STREAM_STATS_INTERVAL: Duration = Duration::from_secs(1);
-const TWCC_INTERVAL: Duration = Duration::from_millis(60);
+
 /// RR-first probe (31/10): Chrome sends RR ~1.2/s (pcap 20261030: median
 /// 0.83 s inter-arrival) — match that family.
 const RR_INTERVAL: Duration = Duration::from_millis(800);
@@ -196,10 +196,10 @@ pub(crate) struct VideoReceiver {
     pub(crate) latest_frame: Option<(u64, DecodedFrame)>,
     next_frame_id: u64,
     pub(crate) received_packet: bool,
-    pub(crate) packets: Vec<Bytes>,
     last_stats_report: Instant,
     last_bw_bytes: u64,
     last_twcc_at: Option<Instant>,
+    feedback_ms: u64,
     last_rr_at: Option<Instant>,
     stats: VideoStats,
 }
@@ -240,10 +240,10 @@ impl VideoReceiver {
             latest_frame: None,
             next_frame_id: 0,
             received_packet: false,
-            packets: Vec::new(),
             last_stats_report: Instant::now(),
             last_bw_bytes: 0,
             last_twcc_at: None,
+            feedback_ms: quality.feedback_ms(0),
             last_rr_at: None,
             stats: VideoStats::default(),
         })
@@ -367,7 +367,7 @@ impl VideoReceiver {
 
     /// 2c (2026-10-30): MANUAL transport-cc feedback — the vendored Recorder
     /// (twcc/, fed from VideoRtp::receive()) is drained here every
-    /// TWCC_INTERVAL (60 ms since 2026-11-01; was 100 ms unchanged from the
+    /// feedback interval (normally 60 ms since 2026-11-01; was 100 ms unchanged from the
     /// interceptor era, when Safari's ~17/s ≈ 59 ms was noted but not adopted —
     /// the Chrome pcap cadence adopted for the bad-link A/B).
     /// Built packets carry sender_ssrc/media_ssrc/fb_pkt_count internally
@@ -387,20 +387,23 @@ impl VideoReceiver {
         };
         if self
             .last_twcc_at
-            .is_some_and(|sent_at| now.duration_since(sent_at) < TWCC_INTERVAL)
+            .is_some_and(|sent_at| now.saturating_duration_since(sent_at) < Duration::from_millis(self.feedback_ms))
         {
             return;
         }
+        // Never consume recorded arrivals until a receiver is available.
+        if self.rtp.twcc_recorder.packets_held() == 0 {
+            return;
+        }
+        let Some(mut receiver) = peer.rtp_receiver(receiver_id) else { return };
         let packets = self.rtp.take_twcc_feedback();
         if packets.is_empty() {
             return;
         }
         self.last_twcc_at = Some(now);
-        if let Some(mut receiver) = peer.rtp_receiver(receiver_id) {
-            if let Err(error) = receiver.write_rtcp(packets) {
-                self.link.feedback_errors.fetch_add(1, Ordering::Relaxed);
-                eprintln!("twcc write_rtcp failed: {error}");
-            }
+        if let Err(error) = receiver.write_rtcp(packets) {
+            self.link.feedback_errors.fetch_add(1, Ordering::Relaxed);
+            eprintln!("twcc write_rtcp failed: {error}");
         }
     }
 
@@ -595,6 +598,18 @@ impl VideoReceiver {
         // below swaps it into the snapshot; it was never stored before ⇒ 0).
         METRICS.q_us
             .store(self.rtp.q_estimator.q_us(), Ordering::Relaxed);
+        // Publish TWCC per-interval delay summary (median and max us) once per second.
+        // 0 unless the manual-TWCC switch is on: we are the RECEIVER, so we
+        // only ever SEND TWCC feedback, and the recorder is fed per packet
+        // only behind MANUAL_TWCC (default off). The console sends us no
+        // transport-wide feedback. Do not read these columns as network
+        // jitter — rx_gap_max_us / rtp_assembly_* / capture_to_arrival_us
+        // cover that.
+        let (twcc_delay_med_us, twcc_delay_max_us) =
+            self.rtp.twcc_recorder.take_delay_summary_us();
+        METRICS.twcc_delay_med_us.store(twcc_delay_med_us, Ordering::Relaxed);
+        METRICS.twcc_delay_max_us.store(twcc_delay_max_us, Ordering::Relaxed);
+
         let snapshot = drain_metrics();
 
         // Compute source fps and negotiated resolution before building extras.
@@ -650,10 +665,20 @@ impl VideoReceiver {
             suggested.unwrap_or(0)
         });
 
+        let (rx, shown) = crate::pipeline::dashboard::rates(
+            self.link.received_bytes.swap(0, Ordering::Relaxed),
+            snapshot.presented, stats_window.as_micros() as u64,
+        );
+        let (tx,_) = crate::pipeline::dashboard::rates(self.link.sent_bytes.swap(0,Ordering::Relaxed),0,stats_window.as_micros() as u64);
         // Build receiver-level extras for the CSV row.
         let extras = crate::streaming::video::metrics_log::RowExtras {
+            xhome_preset: self.quality.preset,
+            sample_ms: stats_window.as_millis() as u64,
+            rx_kbps: rx,
+            tx_kbps: tx,
+            twcc_interval_ms: if rtp::MANUAL_TWCC.load(Ordering::Relaxed) { self.feedback_ms } else { 0 },
             auto_valid: u64::from(valid && self.quality.observe),
-            auto_active: u64::from(self.quality.active),
+            auto_active: u64::from(self.quality.active && rtp::MANUAL_TWCC.load(Ordering::Relaxed)),
             idr_admission: self.quality.idr_admission,
             input_priority: self.quality.input_priority,
             lab: self.quality.experiments(),
@@ -687,6 +712,9 @@ impl VideoReceiver {
             decode_errors: self.stats.decode_errors,
         };
 
+        // The row logs the cadence that was used, not next interval's target.
+        self.feedback_ms = self.quality.feedback_ms(snapshot.video_bandwidth_kbps);
+
         // Write the row to the RAM-buffered CSV log (no file I/O during the session).
         if let Ok(mut guard) = crate::streaming::video::metrics::METRICS_CSV_LOG.lock() {
             if let Some(log) = guard.as_mut() {
@@ -696,26 +724,6 @@ impl VideoReceiver {
         }
 
 
-
-        // Compute audio queue depth in ms from pending packets.
-// RTP-queue proxy: this tracks the inbound RTP packet queue depth in milliseconds,
-// derived from pending packet sizes at 48 kHz 16-bit stereo (192000 bytes/sec).
-        // 48 kHz, 16-bit stereo: 1s = 192000 bytes.
-        let pending_bytes: usize = self.packets.iter().map(|p| p.len()).sum();
-        let queue_ms = (pending_bytes.saturating_mul(1000) / 192000) as u64;
-        METRICS.audio_queue_ms.store(queue_ms, Ordering::Relaxed);
-
-        // Publish TWCC per-interval delay summary (median and max us) once per second.
-        // 0 unless the manual-TWCC switch is on: we are the RECEIVER, so we
-        // only ever SEND TWCC feedback, and the recorder is fed per packet
-        // only behind MANUAL_TWCC (default off). The console sends us no
-        // transport-wide feedback. Do not read these columns as network
-        // jitter — rx_gap_max_us / rtp_assembly_* / capture_to_arrival_us
-        // cover that.
-        let (twcc_delay_med_us, twcc_delay_max_us) =
-            self.rtp.twcc_recorder.take_delay_summary_us();
-        METRICS.twcc_delay_med_us.store(twcc_delay_med_us, Ordering::Relaxed);
-        METRICS.twcc_delay_max_us.store(twcc_delay_max_us, Ordering::Relaxed);
 
         // SR-anchored absolute latency is NOT measurable in this fork: the
         // console SRTCP-encrypts the sender-report body (see the census
@@ -742,11 +750,6 @@ impl VideoReceiver {
         let cs_suffix = self.stats.color
             .map(|code| format!(" cs:{}", crate::api::streaming::rtc::rtp::color_matrix_label(code)))
             .unwrap_or_default();
-        let (rx, shown) = crate::pipeline::dashboard::rates(
-            self.link.received_bytes.swap(0, Ordering::Relaxed),
-            snapshot.presented, stats_window.as_micros() as u64,
-        );
-        let (tx,_) = crate::pipeline::dashboard::rates(self.link.sent_bytes.swap(0,Ordering::Relaxed),0,stats_window.as_micros() as u64);
         let gap = self.link.packet_gap_ms.swap(0, Ordering::Relaxed);
         let full = snapshot.queue_full;
         Some(format!(

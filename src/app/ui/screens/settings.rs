@@ -5,6 +5,7 @@ use crate::app::ui::theme::Theme;
 use crate::app::ui::widgets::smooth_scroll_area;
 use crate::i18n::{I18n, arg_string};
 use crate::settings::StreamDebugMode;
+use crate::pipeline::xhome::Preset;
 use crate::{App, AppCommand, AppState, Locale};
 use anyhow::Result;
 use fluent_bundle::FluentArgs;
@@ -27,6 +28,7 @@ pub enum Command {
     SetVideoBitrateCap(u32),
     SetAutoBalance(bool),
     SetAdaptive(bool),
+    SetPreset(Preset),
     SetLab(u32),
     /// Suggested cap for the next home connection; 0 = do not use it.
     SetNextCap(u32),
@@ -48,6 +50,7 @@ enum SettingsRow {
     VideoBitrateCap(u32),
     AutoBalance(bool),
     Adaptive(bool),
+    Preset(Preset),
     Lab(u32),
     /// Suggested cap and whether it was accepted.
     NextCap(u32, bool),
@@ -111,11 +114,15 @@ fn settings_rows(app: &App) -> Vec<SettingsRow> {
         app.settings.menu_combo(),
         app.settings.ps_button_capture,
     ));
-    rows.push(SettingsRow::Adaptive(app.settings.xhome_adaptive));
-    rows.push(SettingsRow::AutoBalance(app.settings.xhome_auto_balance && !app.settings.xhome_adaptive));
+    let preset = app.settings.home_preset();
+    rows.push(SettingsRow::Preset(preset));
+    if preset == Preset::Default {
+        rows.push(SettingsRow::Adaptive(app.settings.xhome_adaptive));
+        rows.push(SettingsRow::AutoBalance(app.settings.xhome_auto_balance && !app.settings.xhome_adaptive));
+    }
     if option_env!("XHOME_LAB") == Some("1") {
         rows.push(SettingsRow::Lab(app.lab_next_kbps));
-        if app.settings.xhome_cap_advice
+        if preset == Preset::Default && app.settings.xhome_cap_advice
             && let Some(kbps) = crate::pipeline::next_cap::offer()
         {
             rows.push(SettingsRow::NextCap(kbps, app.next_cap_kbps == kbps));
@@ -173,7 +180,7 @@ impl SettingsRow {
             Self::SwapShouldersTriggers(_) | Self::PsButtonCapture(_) | Self::MenuShortcut(..) => {
                 Section::Controls
             }
-            Self::Adaptive(_) | Self::Lab(_) | Self::NextCap(..) | Self::AutoBalance(_) | Self::VideoBitrateCap(_) | Self::RepairWindow(_) => {
+            Self::Preset(_) | Self::Adaptive(_) | Self::Lab(_) | Self::NextCap(..) | Self::AutoBalance(_) | Self::VideoBitrateCap(_) | Self::RepairWindow(_) => {
                 Section::Video
             }
             Self::StreamDebug(_) | Self::LatencyTest(_) => Section::Diagnostics,
@@ -233,6 +240,27 @@ impl SettingsRow {
                 None,
                 Some("settings-menu-shortcut-sub"),
             ),
+            Self::Preset(preset) => {
+                let manual = app.settings.video_bitrate_kbps;
+                let cap = if *preset == Preset::Default && app.settings.xhome_adaptive {
+                    Preset::Balance.ceiling(manual)
+                } else {
+                    preset.ceiling(manual)
+                };
+                let limit = if cap == 0 { String::new() } else { format!("  ·  {cap} kbps") };
+                let feedback = if app.settings.feedback_enabled(false) { "ON" } else { "OFF" };
+                let note = match preset {
+                    Preset::Default => "settings-profile-default",
+                    Preset::Balance => "settings-profile-balance",
+                    Preset::Extreme => "settings-profile-extreme",
+                };
+                (
+                    egui::RichText::new(format!("xHome    <  {}  >{limit}  ·  TWCC {feedback}", preset.name()))
+                        .color(theme.accent).strong(),
+                    None,
+                    Some(note),
+                )
+            }
             Self::Adaptive(enabled) => (
                 plain("settings-xhome-adaptive"),
                 Some(*enabled),
@@ -320,6 +348,7 @@ impl SettingsRow {
                 }
                 _ => crate::settings::MenuShortcut::SelectStart,
             }),
+            Self::Preset(current) => Command::SetPreset(current.step(false)),
             Self::Adaptive(enabled) => Command::SetAdaptive(!enabled),
             Self::Lab(kbps) => Command::SetLab(match *kbps {
                 0 => 3500, 3500 => 2500, 2500 => 1500, 1500 => 20000, _ => 0,
@@ -585,7 +614,9 @@ impl App {
                     AppState::Settings { selected, .. } => *selected,
                     _ => return Ok(()),
                 };
-                if let Some(SettingsRow::VideoBitrateCap(current)) = rows.get(selected) {
+                if let Some(SettingsRow::Preset(current)) = rows.get(selected) {
+                    self.handle_settings_command(Command::SetPreset(current.step(command == InputCommand::MoveLeft)))?;
+                } else if let Some(SettingsRow::VideoBitrateCap(current)) = rows.get(selected) {
                     let next = if command == InputCommand::MoveLeft {
                         prev_bitrate_preset(*current)
                     } else {
@@ -693,6 +724,14 @@ impl App {
             }
             Command::SetLab(kbps) => self.lab_next_kbps = kbps,
             Command::SetNextCap(kbps) => self.next_cap_kbps = kbps,
+            Command::SetPreset(profile) => {
+                self.settings.xhome_preset = (profile != Preset::Default)
+                    .then(|| profile.name().to_owned());
+                self.next_cap_kbps = 0;
+                self.lab_next_kbps = 0;
+                crate::pipeline::next_cap::forget();
+                self.settings.save();
+            }
             Command::SetAdaptive(enabled) => {
                 self.settings.xhome_adaptive = enabled;
                 self.settings.xhome_auto_balance = false;

@@ -109,7 +109,7 @@ impl Recorder {
             return;
         }
 
-        // Compute per-packet delay (arrival delta minus previous send delta).
+        // Inter-arrival spacing in processing order, not one-way network delay.
         if let Some(prev) = self.previous_arrival_time {
             let delay_us = arrival_time - prev;
             self.packet_delays_us.push(delay_us);
@@ -150,11 +150,12 @@ impl Recorder {
         if self.packet_delays_us.is_empty() {
             return (0, 0);
         }
-        let mut sorted = self.packet_delays_us.clone();
-        sorted.sort();
-        let n = sorted.len();
-        let max_us = sorted[n - 1].max(0) as u64;
-        let median_us = sorted[n / 2].max(0) as u64;
+        // Only the upper median and the maximum are exported. The recording
+        // buffer is about to be cleared, so reuse it as selection scratch.
+        let mid = self.packet_delays_us.len() / 2;
+        let (_, median, upper) = self.packet_delays_us.select_nth_unstable(mid);
+        let median_us = (*median).max(0) as u64;
+        let max_us = upper.iter().copied().max().unwrap_or(*median).max(0) as u64;
         // Drain the buffer for the next call.
         self.packet_delays_us.clear();
         (median_us, max_us)
@@ -458,6 +459,24 @@ mod tests {
         assert_eq!(unwrapper.unwrap(65535), 65535);
         assert_eq!(unwrapper.unwrap(0), 65536);
         assert_eq!(unwrapper.unwrap(1), 65537);
+    }
+
+    #[test]
+    fn interarrival_selection_matches_sorted_reference() {
+        let mut r = Recorder::new(1);
+        let mut seed = 7_u32;
+        for n in (0..200).chain([500, 1000, 4096]) {
+            let mut v: Vec<_> = (0..n).map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                i64::from(seed % 1200) - 500
+            }).collect();
+            r.packet_delays_us.clone_from(&v);
+            v.sort();
+            let expected = (v.get(n/2).copied().unwrap_or(0).max(0) as u64,
+                            v.last().copied().unwrap_or(0).max(0) as u64);
+            assert_eq!(r.take_delay_summary_us(), expected);
+            assert_eq!(r.take_delay_summary_us(), (0,0));
+        }
     }
 
     #[test]

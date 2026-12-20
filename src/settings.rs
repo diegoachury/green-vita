@@ -197,6 +197,9 @@ pub struct Settings {
     pub video_bitrate_kbps: u32,
     /// Observe xHome conditions without modifying the current stream.
     pub xhome_auto_balance: bool,
+    /// A missing name preserves the user's previous settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xhome_preset: Option<String>,
     #[serde(default)]
     pub xhome_adaptive: bool,
     /// Independent Lab experiment. Never implied by monitoring or TWCC.
@@ -308,6 +311,15 @@ impl Default for GameProfile {
 }
 
 impl Settings {
+    pub fn home_preset(&self) -> crate::pipeline::xhome::Preset {
+        crate::pipeline::xhome::Preset::read(self.xhome_preset.as_deref())
+    }
+
+    pub fn feedback_enabled(&self, cloud: bool) -> bool {
+        self.twcc_feedback.enabled(cloud || self.xhome_adaptive
+            || self.home_preset() != crate::pipeline::xhome::Preset::Default)
+    }
+
     pub fn xhome_experiments(&self) -> crate::pipeline::xhome::Experiments {
         crate::pipeline::xhome::Experiments {
             safe_recovery: self.xhome_safe_recovery,
@@ -331,6 +343,7 @@ impl Default for Settings {
             home_console_ip: None,
             video_bitrate_kbps: 5_000,
             xhome_auto_balance: false,
+            xhome_preset: None,
             xhome_adaptive: false,
             xhome_idr_admission: false,
             xhome_input_priority: false,
@@ -527,6 +540,28 @@ mod region_bypass_tests {
         assert_eq!(settings.home_console_ip, None, "defaults");
         assert_eq!(std::fs::read_to_string(&invalid).unwrap(), broken, "original kept");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_selection_is_persistent_and_cloud_is_unchanged() {
+        use crate::pipeline::xhome::Preset;
+        for p in [Preset::Default, Preset::Balance, Preset::Extreme] {
+            for twcc in [TwccFeedback::Auto, TwccFeedback::On, TwccFeedback::Off] {
+                let settings = Settings {
+                    xhome_preset: Some(p.name().to_owned()),
+                    twcc_feedback: twcc,
+                    ..Settings::default()
+                };
+                let json = serde_json::to_vec(&settings).unwrap();
+                let s: Settings = serde_json::from_slice(&json).unwrap();
+                assert_eq!(s.home_preset(), p);
+                assert_eq!(s.feedback_enabled(false), twcc.enabled(p != Preset::Default));
+                assert_eq!(s.feedback_enabled(true), twcc.enabled(true));
+            }
+        }
+        let old: Settings = serde_json::from_str(r#"{"xhome_adaptive":true}"#).unwrap();
+        assert_eq!(old.home_preset(), Preset::Default);
+        assert!(old.feedback_enabled(false));
     }
 
     #[test]

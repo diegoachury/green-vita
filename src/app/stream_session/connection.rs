@@ -126,10 +126,7 @@ impl App {
         // TWCC feedback (2c; hidden setting twcc_feedback): settings → stream
         // start → the per-packet gate in rtp::receive + media::send_twcc.
         // Explicit On/Off always win. Auto also sends for opt-in adaptive xHome.
-        let twcc = self
-            .settings
-            .twcc_feedback
-            .enabled(matches!(target.kind, StreamKind::Cloud) || self.settings.xhome_adaptive);
+        let twcc = self.settings.feedback_enabled(matches!(target.kind, StreamKind::Cloud));
         crate::api::streaming::rtc::rtp::set_manual_twcc(twcc);
         crate::streaming::video::drain::note_session_fact(format!("twcc feedback {twcc}"));
         crate::api::streaming::rtc::probe::BUTTON
@@ -330,6 +327,8 @@ impl App {
                         home,
                         option_env!("XHOME_LAB") == Some("1"),
                         self.settings.xhome_experiments(),
+                    ).with_preset(
+                        self.settings.home_preset(), home, option_env!("XHOME_LAB") == Some("1"),
                     ).with_accepted_cap(accepted),
                 ) {
                     Ok(streaming) => Ok(AppState::Streaming(streaming)),

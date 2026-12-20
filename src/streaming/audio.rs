@@ -126,7 +126,15 @@ impl AudioRenderer {
     }
 
     pub fn submit_packets(&mut self, packets: Vec<Bytes>) {
-        if self.started && self.queue.size() == 0 {
+        // SDL reports queued PCM bytes. Measure them before submitting new
+        // audio, using the device's actual frequency and channel count.
+        let queued = self.queue.size();
+        let spec = self.queue.spec();
+        let bytes_per_second = spec.freq.max(1) as u64
+            * u64::from(spec.channels.max(1)) * size_of::<i16>() as u64;
+        crate::streaming::video::metrics::METRICS.audio_queue_ms
+            .store(u64::from(queued) * 1000 / bytes_per_second, Ordering::Relaxed);
+        if self.started && queued == 0 {
             self.queue.pause();
             self.started = false;
         }
