@@ -1,0 +1,29 @@
+#!/bin/sh
+# Cargo RUSTC_WRAPPER. Keep the stable scalar path for the ARMv7 PNG checksum
+# crate only. Do not change proc macros, host tools or crypto implementations.
+set -eu
+compiler=$1
+shift
+target=
+crate=
+prev=
+for arg do
+    case "$prev" in
+        --crate-name) crate=$arg ;;
+        --target) target=$arg ;;
+    esac
+    case "$arg" in
+        --crate-name=*) crate=${arg#*=} ;;
+        --target=*) target=${arg#*=} ;;
+    esac
+    prev=$arg
+done
+if [ "$target" = armv7-sony-vita-newlibeabihf ]; then
+    case "$crate" in
+        simd_adler32)
+            echo "Lab: scalar PNG checksum on $target" >&2
+            exec "$compiler" "$@" -C target-feature=-neon ;;
+        greenvita_51) echo "Lab: main executable on $target" >&2 ;;
+    esac
+fi
+exec "$compiler" "$@"

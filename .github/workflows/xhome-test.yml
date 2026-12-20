@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: xhome-test-${{ github.ref }}
+  group: xhome-test-${{ github.ref }}-${{ startsWith(github.event.head_commit.message, '[lab-compiler]') }}
   cancel-in-progress: true
 
 jobs:
@@ -33,8 +33,56 @@ jobs:
           rustc --version
           python3 --version
           sh tools/xhome_host_tests.sh
+  compiler-trials:
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, '[lab-compiler]')
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [thin-lto, neon]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    container:
+      image: ghcr.io/vita-rust/vitasdk-rs@sha256:351f167c6c0c502baf92502b779cc4b52e9f82ac83efd172911c3ce37b3199cc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build isolated Lab variant
+        shell: bash
+        env:
+          XHOME_LAB: "1"
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          export GIT_SHA="${GITHUB_SHA:0:7}-$VARIANT"
+          export BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          grep -q '^title_id = "GVLAB0001"' Cargo.toml
+          case "$VARIANT" in
+            thin-lto)
+              export RUSTFLAGS="-C target-feature=-neon"
+              export CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 ;;
+            neon)
+              export RUSTFLAGS="-C target-feature=+neon"
+              export RUSTC_WRAPPER="$PWD/tools/lab-neon-rustc" ;;
+            *) exit 2 ;;
+          esac
+          cargo vita build vpk --release 2>&1 | tee /tmp/build.log
+          if [ "$VARIANT" = neon ]; then
+            grep -F 'Lab: scalar PNG checksum' /tmp/build.log
+            grep -F 'Lab: main executable' /tmp/build.log
+          fi
+          cd target/armv7-sony-vita-newlibeabihf/release
+          sha256sum greenvita-51.vpk > greenvita-51.vpk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compiler-${{ matrix.variant }}-${{ github.run_id }}
+          path: |
+            target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
+            target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk.sha256
+          retention-days: 1
+          if-no-files-found: error
   test:
-    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, '[host-only]')
+    if: github.event_name != 'push' || (!startsWith(github.event.head_commit.message, '[host-only]') && !startsWith(github.event.head_commit.message, '[lab-compiler]'))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     container:
