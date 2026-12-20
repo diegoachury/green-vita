@@ -511,6 +511,7 @@ fn recover51_the_exported_footer_proves_the_trial() {
         let on = on && lab;
         let _markers = Markers::set(names);
         let _ = fs::remove_file(Path::new(LAB).join("recovery.csv"));
+        let _ = fs::remove_file(Path::new(LAB).join("stream51.txt"));
         let mut r = Rig::new(profile);
         assert_eq!(lab51::recover(), on, "case {n}");
         assert_eq!(lab51::enabled(), lab && profile.observe && names.contains(&o), "case {n}");
@@ -530,6 +531,10 @@ fn recover51_the_exported_footer_proves_the_trial() {
             assert!(window == lab51::Window::default());
         }
         recovery::flush();
+        // The other report: the trial's own profile in Lab, with or without markers.
+        let report = fs::read_to_string(Path::new(LAB).join("stream51.txt"));
+        assert_eq!(report.is_ok(), lab && profile.recover_trial(), "case {n}");
+        assert!(report.is_err() || report.unwrap().contains(&format!("recover51={}\n", u8::from(on))), "case {n}");
         let Ok(csv) = fs::read_to_string(Path::new(LAB).join("recovery.csv")) else {
             assert!(!lab || !profile.observe, "case {n}");
             continue;

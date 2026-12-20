@@ -35,12 +35,12 @@ impl AudioRtp {
             return;
         }
 
-        let observe = lab51::enabled();
+        let observe = lab51::enabled() || lab51::marks_losses();
         if observe {
             self.losses.arrived(&packet);
         }
         self.samples.push(packet);
-        let pending = if lab51::plc() {
+        let pending = if lab51::marks_losses() {
             audio_packets.iter().filter(|packet| !packet.is_empty()).count()
         } else {
             audio_packets.len()
@@ -180,7 +180,7 @@ impl Losses {
         lab51::add(Key::AudioLost, u64::from(skipped));
         lab51::add(Key::AudioLostMs, u64::from(lost / UNITS_PER_MS));
         lab51::max(Key::AudioHoldMaxUs, next.at.elapsed().as_micros() as u64);
-        if !lab51::plc() || last.quiet || next.quiet || lost > MAX_LOSS {
+        if !lab51::marks_losses() || last.quiet || next.quiet || lost > MAX_LOSS {
             return 0;
         }
         (lost.min(MAX_CONCEAL) / last.units) as usize

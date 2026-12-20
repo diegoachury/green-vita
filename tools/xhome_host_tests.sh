@@ -135,7 +135,7 @@ rtc() {
 }
 
 for source in \
-    tools/xhome_baseline.rs tools/recording_test.rs tools/presentation_test.rs tools/metrics51_test.rs tools/decode_host_test.rs \
+    tools/channel51_test.rs tools/xhome_baseline.rs tools/recording_test.rs tools/presentation_test.rs tools/metrics51_test.rs tools/decode_host_test.rs \
     src/api/streaming/rtc/service.rs src/streaming/video/idr_admission.rs src/streaming/input.rs \
     src/api_xbox/streaming/ice_repost.rs src/pipeline/arrivals.rs src/pipeline/auto_balancer.rs \
     src/pipeline/dashboard.rs src/pipeline/downlink_lab.rs src/pipeline/keyframe.rs \

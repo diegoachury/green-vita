@@ -1,4 +1,4 @@
-use crate::pipeline::recovery::lab51::{self, Key};
+use crate::pipeline::recovery::{lab51::{self, Key}, stream51::{self, Count}};
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use sdl2::audio::{AudioQueue, AudioSpecDesired};
@@ -20,6 +20,20 @@ const MAX_PENDING_PCM_BUFFERS: usize = 8;
 /// while everything still to be played fits in `PLC_MAX_QUEUED_BYTES`.
 const PLC_MAX_SAMPLES_PER_CHANNEL: usize = AUDIO_SAMPLE_RATE as usize * 60 / 1_000;
 const PLC_MAX_QUEUED_BYTES: u32 = AUDIO_BYTES_PER_SECOND * 120 / 1_000;
+
+/// Filling (Lab, `audio51.on`). After a loss the receiver waits 80 ms for the
+/// packet, and what is queued here runs out before it says anything. With less
+/// than `FILL_BELOW_BYTES` left and nothing on its way, the decoder makes up one
+/// more block: a lost packet gets its time back, a late one finds sound still
+/// playing. The device takes 21 ms at a time and the app comes every 17.
+/// At most this much in a row; then it goes quiet as always.
+const FILL_BELOW_BYTES: u32 = AUDIO_BYTES_PER_SECOND * 40 / 1_000;
+const FILL_MAX_SAMPLES_PER_CHANNEL: usize = AUDIO_SAMPLE_RATE as usize * 60 / 1_000;
+/// Filling for a packet that was only late stays as delay. Owing this much it
+/// stops, until losses bring the debt down to the second number. Running dry
+/// clears it: playback starts again from `AUDIO_START_BUFFER_BYTES`.
+const FILL_OWED_MAX_SAMPLES: usize = AUDIO_SAMPLE_RATE as usize * 60 / 1_000;
+const FILL_OWED_RESUME_SAMPLES: usize = AUDIO_SAMPLE_RATE as usize * 20 / 1_000;
 
 const OPUS_OK: i32 = 0;
 
@@ -45,6 +59,7 @@ unsafe extern "C" {
     ) -> i32;
     fn opus_packet_get_nb_samples(packet: *const u8, length: i32, sample_rate: i32) -> i32;
     fn opus_decoder_destroy(decoder: *mut OpusDecoderState);
+    fn opus_decoder_get_size(channels: i32) -> i32;
 }
 
 struct NativeOpusDecoder {
@@ -98,6 +113,19 @@ impl NativeOpusDecoder {
         usize::try_from(samples).unwrap_or(0)
     }
 
+    /// Takes over everything `other` knows, so that this one can guess what comes
+    /// next while `other` goes on as if nobody had.
+    fn copy_from(&mut self, other: &Self) {
+        // SAFETY: both states were created for `AUDIO_CHANNELS` and so have this
+        // size; libopus documents them as one block that a plain copy duplicates.
+        unsafe {
+            let size = opus_decoder_get_size(AUDIO_CHANNELS as i32).max(0) as usize;
+            std::ptr::copy_nonoverlapping(
+                other.state.as_ptr().cast::<u8>(), self.state.as_ptr().cast::<u8>(), size,
+            );
+        }
+    }
+
     /// Makes up one lost block of `samples` per channel from the sound before it.
     fn conceal(&mut self, samples: usize, pcm: &mut [i16]) -> Result<()> {
         if pcm.len() < samples * AUDIO_CHANNELS {
@@ -131,6 +159,7 @@ impl Drop for NativeOpusDecoder {
 
 /// A received packet and the lost blocks before it. They travel together, so
 /// concealment never takes the place of real sound in a channel.
+/// An empty packet asks for one block of filling.
 struct Job {
     lost: usize,
     packet: Bytes,
@@ -150,6 +179,16 @@ pub struct AudioRenderer {
     /// Jobs the worker has and this side has not got back.
     in_flight: u32,
     started: bool,
+    /// Made up in a row since the last real sound, in samples per channel.
+    filled: usize,
+    /// Made up and not matched by a loss: delay that filling added, as above.
+    owed: usize,
+    /// `owed` reached its maximum and has not come down yet.
+    resting: bool,
+    /// Length of the last real block, in samples per channel.
+    block: usize,
+    /// Since when nothing plays, after having played. Lab report only.
+    quiet_since: Option<std::time::Instant>,
 }
 
 impl AudioRenderer {
@@ -178,6 +217,11 @@ impl AudioRenderer {
             samples_rx,
             in_flight: 0,
             started: false,
+            filled: 0,
+            owed: 0,
+            resting: false,
+            block: 0,
+            quiet_since: None,
         })
     }
 
@@ -192,6 +236,9 @@ impl AudioRenderer {
             .store(u64::from(queued) * 1000 / bytes_per_second, Ordering::Relaxed);
         if self.started && queued == 0 {
             lab51::add(Key::AudioEmpty, 1);
+            stream51::add(Count::AudioEmpty, 1);
+            self.quiet_since = stream51::on().then(std::time::Instant::now);
+            (self.owed, self.resting) = (0, false);
             self.queue.pause();
             self.started = false;
         }
@@ -201,6 +248,8 @@ impl AudioRenderer {
             // Not sound: the receiver says that a block was lost here.
             if packet.is_empty() {
                 lost += 1;
+                self.owed = self.owed.saturating_sub(self.block);
+                self.resting &= self.owed > FILL_OWED_RESUME_SAMPLES;
                 continue;
             }
             let job = Job { lost: std::mem::take(&mut lost), packet };
@@ -218,14 +267,52 @@ impl AudioRenderer {
             }
         }
 
+        self.take_samples();
+        // After taking them: nothing that has been decoded is left out.
+        if lab51::audio() && self.started && self.in_flight == 0 && self.queue.size() < FILL_BELOW_BYTES {
+            self.fill();
+        }
+    }
+
+    /// Asks for one block of filling, within the limits.
+    fn fill(&mut self) {
+        self.resting |= self.owed + self.block > FILL_OWED_MAX_SAMPLES;
+        if self.resting || self.block == 0 || self.filled + self.block > FILL_MAX_SAMPLES_PER_CHANNEL {
+            return;
+        }
+        if self.packets_tx.try_send(Job { lost: 0, packet: Bytes::new() }).is_ok() {
+            stream51::add(Count::AudioFillAsked, 1);
+            self.in_flight += 1;
+        }
+    }
+
+    fn take_samples(&mut self) {
         loop {
             match self.samples_rx.try_recv() {
                 Ok(mut pcm) => {
                     self.in_flight = self.in_flight.saturating_sub(1);
                     if pcm.samples.is_empty() {
+                        // Not a valid packet, or no filling to be had.
+                        stream51::add(Count::AudioFillUnused, u64::from(pcm.concealed > 0));
                         continue;
                     }
-                    let concealed = self.trim_concealment(&mut pcm);
+                    let filling = pcm.concealed == pcm.samples.len();
+                    let concealed = if filling {
+                        // It ran out meanwhile: start again with real sound.
+                        if !self.started {
+                            stream51::add(Count::AudioFillUnused, 1);
+                            continue;
+                        }
+                        self.filled += self.block;
+                        self.owed += self.block;
+                        stream51::add(Count::AudioFillMs, (self.block * 1_000 / AUDIO_SAMPLE_RATE as usize) as u64);
+                        stream51::max(Count::AudioOwedMaxMs, (self.owed * 1_000 / AUDIO_SAMPLE_RATE as usize) as u64);
+                        0
+                    } else {
+                        self.filled = 0;
+                        self.block = (pcm.samples.len() - pcm.concealed) / AUDIO_CHANNELS;
+                        self.trim_concealment(&mut pcm)
+                    };
                     let samples = pcm.samples;
                     let sample_bytes = (samples.len() * size_of::<i16>()) as u32;
                     if self.queue.size().saturating_add(sample_bytes) > MAX_QUEUED_AUDIO_BYTES {
@@ -245,6 +332,9 @@ impl AudioRenderer {
                     if !self.started && self.queue.size() >= AUDIO_START_BUFFER_BYTES {
                         self.queue.resume();
                         self.started = true;
+                        if let Some(since) = self.quiet_since.take() {
+                            stream51::add(Count::AudioQuietMs, since.elapsed().as_millis() as u64);
+                        }
                     }
                 }
                 Err(TryRecvError::Empty) => break,
@@ -276,6 +366,7 @@ impl AudioRenderer {
         self.queue.pause();
         self.queue.clear();
         self.started = false;
+        (self.filled, self.owed, self.resting, self.block) = (0, 0, false, 0);
         match spawn_decode_worker() {
             Ok((packets_tx, samples_rx)) => {
                 self.packets_tx = packets_tx;
@@ -299,7 +390,32 @@ fn spawn_decode_worker() -> Result<(SyncSender<Job>, Receiver<Pcm>)> {
             let mut decode_buf = vec![0i16; room * AUDIO_CHANNELS];
             // Without sound before it there is nothing to continue.
             let mut heard = false;
+            // Filling comes from a copy: a packet that was only late finds the
+            // decoder as it left it. In blocks like the last one.
+            let (mut last, mut filling) = (0, false);
+            let mut copy: Option<NativeOpusDecoder> = None;
             while let Ok(Job { lost, packet }) = packets_rx.recv() {
+                if packet.is_empty() {
+                    if copy.is_none() {
+                        copy = NativeOpusDecoder::new().map_err(|e| eprintln!("No decoder to fill with: {e:#}")).ok();
+                    }
+                    let mut samples = 0;
+                    if let Some(copy) = copy.as_mut().filter(|_| heard) {
+                        if !std::mem::replace(&mut filling, true) {
+                            copy.copy_from(&decoder);
+                        }
+                        match copy.conceal(last, &mut decode_buf) {
+                            Ok(()) => samples = last * AUDIO_CHANNELS,
+                            Err(error) => eprintln!("Failed to fill audio: {error}"),
+                        }
+                    }
+                    let pcm = Pcm { samples: decode_buf[..samples].to_vec(), concealed: last * AUDIO_CHANNELS };
+                    if samples_tx.send(pcm).is_err() {
+                        break;
+                    }
+                    stream51::add(Count::AudioDecoded, 1);
+                    continue;
+                }
                 let mut concealed = 0;
                 if lost > 0 && heard && lab51::plc() {
                     // The receiver confirmed lost blocks as long as this packet. The
@@ -317,11 +433,13 @@ fn spawn_decode_worker() -> Result<(SyncSender<Job>, Receiver<Pcm>)> {
                 let sample_count = match decoder.decode(&packet, &mut decode_buf[concealed..]) {
                     Ok(samples_per_channel) => {
                         heard = true;
+                        (last, filling) = (samples_per_channel, false);
                         concealed + samples_per_channel * AUDIO_CHANNELS
                     }
                     Err(error) => {
                         eprintln!("Failed to decode Opus audio packet: {error}");
                         concealed = 0;
+                        filling = false;
                         0
                     }
                 };
@@ -330,6 +448,7 @@ fn spawn_decode_worker() -> Result<(SyncSender<Job>, Receiver<Pcm>)> {
                 if samples_tx.send(pcm).is_err() {
                     break;
                 }
+                stream51::add(Count::AudioDecoded, 1);
             }
         })
         .context("failed to spawn audio decode worker")?;

@@ -147,6 +147,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             lab51::withdraw_panel();
         }
         crate::pipeline::recovery::start_at(lab, epoch);
+        crate::pipeline::recovery::stream51::start(lab && config.quality.recover_trial());
         crate::pipeline::recovery::stream51::decoder(mode, videodec, accepted);
         crate::pipeline::recovery::stream51::header_asked(config.quality.asked_panel);
         // Perf-plan stage 0 probe: log the clocks the app is really running

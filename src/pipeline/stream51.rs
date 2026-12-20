@@ -1,4 +1,4 @@
-//! greenvita-51 Lab: one small report per home session, in a file of its own,
+//! greenvita-51 Lab: one small report per home Balance session, in a file of its own,
 //! `ux0:data/greenvita-lab/stream51.txt`. It says which trial ran, what was
 //! asked of the console and what the received SPS really declares. The CSV keeps
 //! its columns: there `enc_width` and `enc_height` read 1280 and 720 until the
@@ -6,10 +6,11 @@
 //!
 //! Closed numbers only: no addresses, names, SDP or bytes of the picture. The
 //! file is written once, at the end of the session.
-use super::lab51;
+use super::{lab51, repair};
 use std::fmt::Write as _;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
+use std::time::Instant;
 
 const DIR: &str = "ux0:data/greenvita-lab";
 const FILE: &str = "ux0:data/greenvita-lab/stream51.txt";
@@ -24,31 +25,87 @@ macro_rules! counts {
     };
 }
 counts! {
-    // audio51: see audio_hold.rs.
-    AudioEmpty "audio51_empty",
-    AudioHeld "audio51_held",
-    AudioHoldMs "audio51_hold_ms",
-    AudioRaised "audio51_raised",
-    AudioLowered "audio51_lowered",
-    AudioTargetMaxMs "audio51_target_max_ms",
-    // vsync51: see sync_present.rs.
-    SyncShown "vsync51_shown",
-    SyncFailed "vsync51_failed",
-    SyncReplaced "vsync51_replaced",
+    // Playback ran out, for how long, and the blocks decoded, filling included: also without a trial, to compare.
+    AudioEmpty "audio_empty",
+    AudioDecoded "audio_blocks",
+    AudioQuietMs "audio_quiet_ms",
+    // audio51, see audio.rs: blocks asked for, those that came too late, the sound
+    // made up, and the most of it that losses had not paid back.
+    AudioFillAsked "audio51_asked",
+    AudioFillUnused "audio51_unused",
+    AudioFillMs "audio51_fill_ms",
+    AudioOwedMaxMs "audio51_owed_max_ms",
+    // Pictures that the decoder presented, those that shared a refresh with the one
+    // before, and their wait for the next blank: see `estimate`.
+    Pictures "present_pictures",
+    SameRefreshEst "present_same_refresh_est",
+    WaitEstUs "present_wait_est_us",
+    WaitEstMaxUs "present_wait_est_max_us",
+    // vsync51: handed over for the next blank, decoded unseen for want of a free
+    // buffer, calls that failed, and 1 if the trial gave up.
+    SyncHanded "vsync51_handed",
     SyncNoBuffer "vsync51_no_buffer",
+    SyncFailed "vsync51_failed",
+    SyncGaveUp "vsync51_gave_up",
     SyncCallUs "vsync51_call_us",
     SyncCallMaxUs "vsync51_call_max_us",
-    SyncLatchUs "vsync51_latch_us",
-    SyncLatchMaxUs "vsync51_latch_max_us",
 }
 
 #[inline]
 pub(crate) fn add(key: Count, n: u64) {
-    COUNTS[key as usize].fetch_add(n, Relaxed);
+    if on() {
+        COUNTS[key as usize].fetch_add(n, Relaxed);
+    }
 }
 #[inline]
 pub(crate) fn max(key: Count, value: u64) {
-    COUNTS[key as usize].fetch_max(value, Relaxed);
+    if on() {
+        COUNTS[key as usize].fetch_max(value, Relaxed);
+    }
+}
+
+#[inline]
+pub(crate) fn get(key: Count) -> u64 {
+    COUNTS[key as usize].load(Relaxed)
+}
+
+/// One refresh of the panel (59.94 Hz).
+const REFRESH_US: u64 = 16_683;
+/// When the UI loop last saw the blank counter change, 0 = not yet, and the
+/// refresh in which the last picture was presented.
+static BLANK_US: AtomicU64 = AtomicU64::new(0);
+static LAST_REFRESH: AtomicU64 = AtomicU64::new(0);
+
+/// The UI loop, which polls every 1 ms, has just seen a vertical blank.
+pub(crate) fn blank_seen() {
+    if on() {
+        BLANK_US.store(repair::clock_us(Instant::now()), Relaxed);
+    }
+}
+
+/// How long something ready at `at` waits for the next blank, in us, and the
+/// number of the refresh it falls in. `seen`: when some blank was seen.
+fn wait_us(at: u64, seen: u64) -> (u64, u64) {
+    // Everything in refreshes since the clock's zero, with the phase of `seen`.
+    let at = at + REFRESH_US - seen % REFRESH_US;
+    (REFRESH_US - at % REFRESH_US, at / REFRESH_US)
+}
+
+/// What a picture presented at `at` costs, or would cost, with `vsync51`: its wait
+/// for the blank, and whether the one before it would never be seen. Estimates,
+/// kept apart from the ages in the CSV.
+pub(crate) fn estimate(at: Instant) {
+    let seen = BLANK_US.load(Relaxed);
+    if !on() || seen == 0 {
+        return;
+    }
+    let (wait, refresh) = wait_us(repair::clock_us(at), seen);
+    add(Count::Pictures, 1);
+    add(Count::WaitEstUs, wait);
+    max(Count::WaitEstMaxUs, wait);
+    if LAST_REFRESH.swap(refresh, Relaxed) == refresh {
+        add(Count::SameRefreshEst, 1);
+    }
 }
 
 /// What one SPS declares.
@@ -77,20 +134,32 @@ struct Report {
     last: Option<Sps>,
 }
 static REPORT: Mutex<Option<Report>> = Mutex::new(None);
+/// There is a report. Without one nothing is counted and no lock is taken.
+static ON: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub(crate) fn on() -> bool {
+    ON.load(Relaxed)
+}
 
 fn with(f: impl FnOnce(&mut Report)) {
+    if !on() {
+        return;
+    }
     if let Some(report) = REPORT.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         f(report);
     }
 }
 
-/// After `lab51::start`, with nothing left of the session before.
+/// After `lab51::start`, for every session: nothing is left of the one before.
 pub(crate) fn start(enabled: bool) {
-    for count in &COUNTS {
+    ON.store(false, Relaxed);
+    for count in COUNTS.iter().chain([&BLANK_US, &LAST_REFRESH]) {
         count.store(0, Relaxed);
     }
     *REPORT.lock().unwrap_or_else(|e| e.into_inner()) =
         enabled.then(|| Report { trials: lab51::describe(), ..Report::default() });
+    ON.store(enabled, Release);
 }
 
 pub(crate) fn decoder(low_delay: i32, config: i32, accepted: bool) {
@@ -188,6 +257,9 @@ fn text(report: &Report) -> String {
 
 /// Writes and closes the report. Nothing without one.
 pub(crate) fn flush() {
+    if !ON.swap(false, AcqRel) {
+        return;
+    }
     let Some(report) = REPORT.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
     let _ = std::fs::create_dir_all(DIR);
     if let Err(error) = std::fs::write(FILE, text(&report)) {
@@ -243,11 +315,72 @@ mod tests {
             assert!(seen.lines().any(|l| l == line), "{line}: {seen}");
         }
         // The next session inherits nothing, and a session without Lab reports nothing.
-        add(Count::AudioHeld, 3);
+        add(Count::AudioFillMs, 3);
         start(true);
         assert_eq!(now(), none);
         start(false);
         sps(&full, 1, Some((1280, 720)));
+        add(Count::AudioEmpty, 1);
+        assert!(get(Count::AudioEmpty) == 0 && !on());
         assert!(REPORT.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn the_wait_is_never_over_one_refresh_and_counts_shared_ones() {
+        for seen in [0, 1, 16_682, 16_683, 5_000_000] {
+            for at in (seen..seen + 60_000).step_by(37) {
+                let (wait, _) = wait_us(at, seen);
+                assert!((1..=REFRESH_US).contains(&wait));
+                assert_eq!((at + wait - seen) % REFRESH_US, 0);
+            }
+        }
+        assert_eq!(wait_us(100_000, 100_000).1, wait_us(116_682, 100_000).1);
+        assert_eq!(wait_us(100_000, 100_000).1 + 1, wait_us(116_683, 100_000).1);
+        let _lock = lock();
+        lab51::force(false, false, false);
+        start(false);
+        blank_seen();
+        estimate(Instant::now());
+        start(true);
+        // Nothing before the first blank of this session, whatever came before.
+        estimate(Instant::now());
+        assert_eq!((get(Count::Pictures), get(Count::WaitEstUs)), (0, 0));
+        blank_seen();
+        let at = Instant::now();
+        estimate(at);
+        estimate(at);
+        assert_eq!((get(Count::Pictures), get(Count::SameRefreshEst)), (2, 1));
+        assert!(get(Count::WaitEstUs) == 2 * get(Count::WaitEstMaxUs) && get(Count::WaitEstUs) > 0);
+        start(true);
+        assert_eq!((BLANK_US.load(Relaxed), LAST_REFRESH.load(Relaxed)), (0, 0));
+        start(false);
+    }
+
+    /// What the trial would cost at 60 pictures a second. Arrival and decoding vary;
+    /// the phase between the console and the panel drifts through every value.
+    #[test]
+    fn the_cost_at_60_fps_in_the_model() {
+        let mut random = 1u32;
+        let mut below = |n: u64| {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            u64::from(random >> 8) % n
+        };
+        for spread in [0u64, 2_000, 5_000, 8_000, 16_000] {
+            let (mut waits, mut same, mut last, mut previous) = (vec![], 0, u64::MAX, 0);
+            for i in 0..60_000u64 {
+                let at = (i * 16_667 + below(spread + 1)).max(previous + 2_000);
+                previous = at;
+                // The source at 60.00 and the panel at 59.94 drift by themselves.
+                let (wait, refresh) = wait_us(at, 0);
+                waits.push(wait);
+                same += u64::from(refresh == last);
+                last = refresh;
+            }
+            let n = waits.len();
+            let mean = waits.iter().sum::<u64>() / n as u64;
+            waits.sort_unstable();
+            eprintln!("spread {spread:>6} us: wait mean {mean} p95 {} us, unseen {:.2} of 60 pictures/s", waits[n * 95 / 100], same as f64 * 60. / n as f64);
+            assert!((7_000..10_000).contains(&mean));
+        }
     }
 }

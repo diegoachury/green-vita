@@ -33,8 +33,11 @@ mod drain;
 mod metrics;
 #[path = "../src/streaming/video/metrics_log.rs"]
 mod metrics_log;
+#[path = "../src/streaming/video/sync_present.rs"]
+mod sync_present;
 #[path = "../src/streaming/video/worker.rs"]
 mod worker;
+const NUM_DISPLAY_TEXTURES: usize = 4;
 
 mod pipeline {
     pub(crate) use crate::{decode, media, recovery, xhome};
@@ -55,8 +58,16 @@ mod shell {
         pub static DECODER_PRESENTS: std::sync::atomic::AtomicBool =
             std::sync::atomic::AtomicBool::new(false);
         pub fn present_target(_: usize, _: u32, _: u32, _: u32, _: u32, _: u32) -> bool {
-            true
+            CALLS.lock().unwrap().push("now");
+            NOW_WORKS.load(std::sync::atomic::Ordering::SeqCst)
         }
+        pub fn present_at_blank(_: usize, _: u32, _: u32, _: u32) -> bool {
+            CALLS.lock().unwrap().push("blank");
+            BLANK_WORKS.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        pub static NOW_WORKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        pub static BLANK_WORKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        pub static CALLS: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
     }
 }
 
@@ -175,6 +186,9 @@ impl Shot {
 pub struct DirectVideoOutput {
     shot: Shot,
     no_target: AtomicBool,
+    /// Only the scratch buffer is free.
+    busy: AtomicBool,
+    marked: AtomicUsize,
     decoder_ready: AtomicBool,
     width: u32,
     height: u32,
@@ -188,18 +202,19 @@ impl DirectVideoTargetGuard<'_> {
         (0, 0)
     }
     fn mark_presented(self) -> (usize, u64) {
+        self.owner.marked.fetch_add(1, SeqCst);
         (0, 0)
     }
 }
 impl DirectVideoOutput {
     fn lock_decode_target(&self) -> Option<DirectVideoTargetGuard<'_>> {
+        if self.busy.load(SeqCst) { None } else { self.lock_scratch_target() }
+    }
+    fn lock_scratch_target(&self) -> Option<DirectVideoTargetGuard<'_>> {
         let target = VideoTextureTarget { ptr: 0, pitch: 0, capacity: 0 };
         (!self.no_target.load(SeqCst)).then_some(DirectVideoTargetGuard { target, owner: self })
     }
     fn lock_present_target(&self) -> Option<DirectVideoTargetGuard<'_>> {
-        self.lock_decode_target()
-    }
-    fn lock_scratch_target(&self) -> Option<DirectVideoTargetGuard<'_>> {
         self.lock_decode_target()
     }
 }
@@ -413,4 +428,50 @@ fn the_trace_follows_an_idr_and_its_queue_on_both_routes() {
     }
     recovery::lab51::force(false, false, false);
     shell::direct_present::DECODER_PRESENTS.store(false, SeqCst);
+}
+
+/// `vsync51` in the decode thread: which call shows a picture, what a failure
+/// does, and that no picture is skipped when every buffer is in use.
+#[test]
+fn vsync51_hands_over_for_the_blank_and_never_skips_a_decode() {
+    use recovery::{lab51, stream51::{self, Count}};
+    use shell::direct_present::{BLANK_WORKS, CALLS, DECODER_PRESENTS, NOW_WORKS};
+    let _lock = lab51::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let run = |trial: bool, presents: bool, blank: bool, now: bool, busy: bool| {
+        if trial { lab51::force_trial("vsync51.on") } else { lab51::force(false, false, false) }
+        stream51::start(true);
+        DECODER_PRESENTS.store(presents, SeqCst);
+        BLANK_WORKS.store(blank, SeqCst);
+        NOW_WORKS.store(now, SeqCst);
+        let out = std::sync::Arc::new(DirectVideoOutput::default());
+        out.busy.store(busy, SeqCst);
+        let w = worker(true, &out);
+        decoded();
+        CALLS.lock().unwrap().clear();
+        assert!(w.submit_access_unit(1, vec![b'A', 0, 0], Some(16_667), true));
+        settle();
+        assert!(w.submit_access_unit(2, vec![b'b', 0, 0], Some(16_667), false));
+        settle();
+        let result = (decoded(), std::mem::take(&mut *CALLS.lock().unwrap()).concat(), out.marked.load(SeqCst));
+        let counts = [Count::SyncHanded, Count::SyncFailed, Count::SyncNoBuffer].map(stream51::get);
+        (result, counts)
+    };
+    let case = |d: &str, calls: &str, marked| (d.to_owned(), calls.to_owned(), marked);
+    // Off: as always, whatever the new call would say.
+    assert_eq!(run(false, true, false, false, false), (case("Ab", "nownow", 2), [0, 0, 0]));
+    assert_eq!(run(false, true, true, true, true), (case("", "", 0), [0, 0, 0]));
+    assert_eq!(run(true, true, true, true, false), (case("Ab", "blankblank", 2), [2, 0, 0]));
+    // It refuses: at once, as without the trial.
+    assert_eq!(run(true, true, false, true, false), (case("Ab", "blanknowblanknow", 2), [0, 2, 0]));
+    // Both refuse: nothing is noted as on screen, and the decoder goes on.
+    assert_eq!(run(true, true, false, false, false), (case("Ab", "blanknowblanknow", 0), [0, 2, 0]));
+    // No buffer, with the decoder or the UI presenting: decoded, not shown.
+    for presents in [true, false] {
+        assert_eq!(run(true, presents, true, true, true), (case("Ab", "", 0), [0, 0, 2]));
+    }
+    // A menu: the UI presents and this thread calls nothing.
+    assert_eq!(run(true, false, true, true, false), (case("Ab", "", 0), [0, 0, 0]));
+    stream51::start(false);
+    lab51::force(false, false, false);
+    (DECODER_PRESENTS.store(false, SeqCst), NOW_WORKS.store(true, SeqCst), BLANK_WORKS.store(true, SeqCst));
 }

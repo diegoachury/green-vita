@@ -80,6 +80,7 @@ mod imp {
     use sdl2::pixels::PixelFormatEnum;
 
     const SCE_DISPLAY_SETBUF_IMMEDIATE: i32 = 0;
+    const SCE_DISPLAY_SETBUF_NEXTFRAME: i32 = 1;
 
     #[repr(C)]
     struct SceDisplayFrameBuf {
@@ -116,6 +117,41 @@ mod imp {
             height,
         };
         unsafe { sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_IMMEDIATE) == 0 }
+    }
+
+    /// Lab `vsync51`: our own RGBA8888 buffer, from the next vertical blank.
+    pub fn present_at_blank(ptr: usize, pitch: u32, width: u32, height: u32) -> bool {
+        let fb = SceDisplayFrameBuf {
+            size: std::mem::size_of::<SceDisplayFrameBuf>(),
+            base: ptr as *mut std::ffi::c_void,
+            pitch: pitch / 4,
+            pixelformat: 0,
+            width,
+            height,
+        };
+        // SAFETY: `fb` describes a live display buffer; see `sync_present::Ring`.
+        unsafe { sceDisplaySetFrameBuf(&fb, SCE_DISPLAY_SETBUF_NEXTFRAME) == 0 }
+    }
+
+    /// Address of the buffer the display reads now; None if it does not say.
+    pub fn shown_base() -> Option<usize> {
+        let mut fb = SceDisplayFrameBuf {
+            size: std::mem::size_of::<SceDisplayFrameBuf>(),
+            base: std::ptr::null_mut(),
+            pitch: 0,
+            pixelformat: 0,
+            width: 0,
+            height: 0,
+        };
+        // SAFETY: an out parameter of the size it declares.
+        let got = unsafe { sceDisplayGetFrameBuf(&mut fb, SCE_DISPLAY_SETBUF_IMMEDIATE) };
+        (got == 0 && !fb.base.is_null()).then_some(fb.base as usize)
+    }
+
+    /// Vertical blanks so far, modulo 65536.
+    pub fn blank_count() -> u32 {
+        // SAFETY: no arguments and no effects.
+        unsafe { vitasdk_sys::sceDisplayGetVcount() as u32 & 0xffff }
     }
 
     /// 2a: the display framebuffer as a decode target (single buffer, no
@@ -240,6 +276,18 @@ mod imp {
         None
     }
 
+    pub fn present_at_blank(_ptr: usize, _pitch: u32, _width: u32, _height: u32) -> bool {
+        false
+    }
+
+    pub fn shown_base() -> Option<usize> {
+        None
+    }
+
+    pub fn blank_count() -> u32 {
+        0
+    }
+
     pub fn present_framebuffer() -> bool {
         false
     }
@@ -257,4 +305,4 @@ mod imp {
 }
 
 pub use imp::present_immediate;
-pub use imp::{framebuffer_target, present_framebuffer, present_target};
+pub use imp::{blank_count, framebuffer_target, present_at_blank, present_framebuffer, present_target, shown_base};

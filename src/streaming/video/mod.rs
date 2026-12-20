@@ -4,6 +4,7 @@ pub(crate) mod hud_overlay;
 pub(crate) mod bar;
 pub(crate) mod shot;
 pub(crate) mod rtx_timing;
+pub(crate) mod sync_present;
 pub(crate) mod memory;
 pub(crate) mod metrics;
 pub(crate) mod worker;
@@ -31,7 +32,9 @@ pub use memory::reserve_decoder_cdram;
 pub use metrics::video_performance_summary;
 pub use worker::VideoDecodeWorker;
 
-use std::sync::atomic::AtomicBool;
+use crate::pipeline::recovery::{lab51, stream51::{self, Count}};
+use crate::shell::direct_present;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -53,6 +56,42 @@ struct DirectVideoOutputState {
     last_displayed: Option<usize>,
     pending: Option<(usize, u64)>,
     next_generation: u64,
+    /// Lab `vsync51`: every buffer the display may still read.
+    ring: sync_present::Ring,
+}
+
+impl DirectVideoOutputState {
+    /// After buffer `index` was given to the display, at once or for the next blank.
+    fn handed(&mut self, index: usize) {
+        if lab51::vsync()
+            && let Some(target) = self.targets.as_ref().and_then(|targets| targets.get(index))
+        {
+            self.ring.add(index, target.ptr, direct_present::blank_count());
+        }
+    }
+
+    /// Lab `vsync51`: a buffer that the display does not read, nor will. If the
+    /// display does not say which one it reads, the trial ends: the newest picture,
+    /// the only one that may still be waiting for a blank, goes on screen at once,
+    /// and then the usual rule is enough again. Until that works nothing is let go.
+    fn free_for_blank(&mut self, width: u32, height: u32) -> Option<usize> {
+        let kept = [self.displayed, self.last_displayed, self.pending.map(|(index, _)| index)];
+        // In this order: see `Ring::free`.
+        let blank = direct_present::blank_count();
+        if let Some(shown) = direct_present::shown_base() {
+            return self.ring.free(blank, shown, kept);
+        }
+        // While the UI presents, the screen is its own.
+        let newest = self.displayed.and_then(|index| self.targets.as_ref()?.get(index).copied());
+        if let Some(t) = newest.filter(|_| direct_present::DECODER_PRESENTS.load(Ordering::Relaxed))
+            && direct_present::present_target(t.ptr, t.pitch, 4, 0, width, height)
+        {
+            stream51::add(Count::SyncGaveUp, 1);
+            lab51::withdraw_vsync();
+            self.ring.clear();
+        }
+        self.ring.unused(kept)
+    }
 }
 
 /// Synchronizes the decoder thread with the two SDL/GXM textures owned by the render thread.
@@ -76,6 +115,7 @@ impl DirectVideoOutput {
                 last_displayed: None,
                 pending: None,
                 next_generation: 0,
+                ring: Default::default(),
             }),
             frame_displayed: Condvar::new(),
             shot:Default::default(),
@@ -91,6 +131,7 @@ impl DirectVideoOutput {
             state.displayed = None;
             state.last_displayed = None;
             state.pending = None;
+            state.ring.clear();
         }
     }
 
@@ -115,6 +156,7 @@ impl DirectVideoOutput {
         if let Ok(mut state) = self.state.lock() {
             state.last_displayed = state.displayed;
             state.displayed = Some(index);
+            state.handed(index);
             if state.pending == Some((index, generation)) {
                 state.pending = None;
                 cleared_pending = true;
@@ -128,6 +170,10 @@ impl DirectVideoOutput {
     pub(super) fn lock_decode_target(&self) -> Option<DirectVideoTargetGuard<'_>> {
         let mut state = self.state.lock().ok()?;
         let targets = state.targets?;
+        if lab51::vsync() {
+            let index = state.free_for_blank(self.width, self.height)?;
+            return Some(DirectVideoTargetGuard { state: Some(state), target: targets[index], index });
+        }
 
         // Fast path: find a texture that is neither displayed nor pending.
         // Also skip the most-recently-displayed texture: the GXM GPU may still
@@ -180,8 +226,12 @@ impl DirectVideoOutput {
     /// display buffers that is neither on screen, the previous screen buffer,
     /// nor pending for the UI. Never waits: with 4 buffers at least 2 are free.
     pub(super) fn lock_present_target(&self) -> Option<DirectVideoTargetGuard<'_>> {
-        let state = self.state.lock().ok()?;
+        let mut state = self.state.lock().ok()?;
         let targets = state.targets?;
+        if lab51::vsync() {
+            let index = state.free_for_blank(self.width, self.height)?;
+            return Some(DirectVideoTargetGuard { state: Some(state), target: targets[index], index });
+        }
         let index = (0..NUM_DISPLAY_TEXTURES).find(|&i| {
             state.displayed != Some(i)
                 && state.last_displayed != Some(i)
@@ -238,6 +288,7 @@ impl DirectVideoTargetGuard<'_> {
         let generation = state.next_generation;
         state.last_displayed = state.displayed;
         state.displayed = Some(self.index);
+        state.handed(self.index);
         state.pending = None;
         (self.index, generation)
     }

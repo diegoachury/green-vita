@@ -462,7 +462,6 @@ pub(crate) fn start(enabled: bool) {
 /// decides between the history and the episodes.
 pub(crate) fn start_at(enabled: bool, epoch: Instant) {
     MODE.store(OFF, Release);
-    stream51::start(enabled);
     let mut guard = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
     let episodes = enabled && lab51::enabled();
     // Free the previous one before taking memory for the next.

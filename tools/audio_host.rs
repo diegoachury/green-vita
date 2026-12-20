@@ -16,7 +16,7 @@ extern crate self as rtc;
 extern crate self as sdl2;
 
 use bytes::Bytes;
-use recovery::lab51;
+use recovery::{lab51, stream51::{self, Count}};
 pub use rtc_rtp as rtp;
 use rtc_rtp::Packet;
 use std::cell::RefCell;
@@ -216,18 +216,22 @@ enum Mode {
     Control,
     Observe,
     Plc,
+    /// `audio51.on` alone, without `observe51.on`.
+    Fill,
 }
 fn select(mode: Mode) {
     let dir = std::path::Path::new("ux0:data/greenvita-lab");
     std::fs::create_dir_all(dir).unwrap();
-    for (name, on) in [("observe51.on", mode != Mode::Control), ("plc51.on", mode == Mode::Plc)] {
+    for (name, on) in [("observe51.on", matches!(mode, Mode::Observe | Mode::Plc)), ("plc51.on", mode == Mode::Plc), ("audio51.on", mode == Mode::Fill)] {
         let _ = std::fs::remove_file(dir.join(name));
         if on {
             std::fs::write(dir.join(name), "").unwrap();
         }
     }
-    lab51::start(true, false);
-    assert_eq!((lab51::enabled(), lab51::plc()), (mode != Mode::Control, mode == Mode::Plc));
+    lab51::start(true, true);
+    stream51::start(true);
+    assert_eq!((lab51::enabled(), lab51::plc(), lab51::audio()),
+        (matches!(mode, Mode::Observe | Mode::Plc), mode == Mode::Plc, mode == Mode::Fill));
 }
 
 struct Random(u32);
@@ -272,6 +276,25 @@ fn journey(net: Network, seed: u32, packets: usize) -> (Vec<(u64, usize)>, usize
     (out, lost)
 }
 
+/// Jobs the worker has finished, and those the player has taken back.
+fn decoded() -> usize {
+    stream51::get(Count::AudioDecoded) as usize
+}
+fn taken() -> usize {
+    DEVICE.with_borrow(|d| d.calls) + stream51::get(Count::AudioFillUnused) as usize
+}
+/// The decoder is a real thread: let it do its work before time moves on. The
+/// player is not called, so it cannot ask for more. The worker stops at 8 blocks
+/// that nobody has taken.
+fn settle(sent: usize) {
+    let jobs = sent + stream51::get(Count::AudioFillAsked) as usize;
+    let patience = Instant::now() + Duration::from_secs(10);
+    while decoded() < jobs.min(taken() + 8) {
+        assert!(Instant::now() < patience, "the decode worker stopped answering");
+        std::thread::yield_now();
+    }
+}
+
 #[derive(Default)]
 struct Outcome {
     delivered: Vec<Bytes>,
@@ -281,6 +304,10 @@ struct Outcome {
     recorded: Vec<(u32, Vec<u8>)>,
     counts: BTreeMap<&'static str, i64>,
     depth_ms: Vec<u64>,
+    fill_ms: u64,
+    owed_max_ms: u64,
+    /// Median depth of the last tenth, in order of time: `depth_ms` gets sorted.
+    final_ms: u64,
     empties: u32,
     silence_us: u64,
     clears: u32,
@@ -338,20 +365,24 @@ fn play(mode: Mode, sound: &[Bytes], arrivals: &[(u64, usize)]) -> Outcome {
         let cleared = DEVICE.with_borrow(|d| d.cleared);
         let dry = DEVICE.with_borrow(|d| d.queue.is_empty());
         renderer.submit_packets(packets);
-        // The decoder is a real thread: let it finish before time moves on.
+        // Once per picture, as in the app: what is decoded now is taken in the next.
         queued += sent;
-        let patience = Instant::now() + Duration::from_secs(10);
-        while DEVICE.with_borrow(|d| d.calls) < queued {
-            assert!(Instant::now() < patience, "the decode worker stopped answering");
-            std::thread::yield_now();
-            renderer.submit_packets(vec![]);
-        }
+        settle(queued);
         out.empties += u32::from(was_playing && dry);
         out.clears += u32::from(DEVICE.with_borrow(|d| d.cleared) > cleared);
         begun |= DEVICE.with_borrow(|d| d.playing);
     }
+    while taken() < decoded() {
+        out.empties += u32::from(DEVICE.with_borrow(|d| d.playing && d.queue.is_empty()));
+        renderer.submit_packets(vec![]);
+        settle(queued);
+    }
+    out.final_ms = pct(&mut out.depth_ms[out.depth_ms.len() * 9 / 10..].to_vec(), 50);
     out.heard = DEVICE.with_borrow_mut(|d| d.heard.take().unwrap());
     out.recorded = rtp.recording.0.take();
+    assert_eq!(stream51::get(Count::AudioEmpty), u64::from(out.empties));
+    out.fill_ms = stream51::get(Count::AudioFillMs);
+    out.owed_max_ms = stream51::get(Count::AudioOwedMaxMs);
     out.counts = lab51::take().columns().into_iter().collect();
     out
 }
@@ -520,7 +551,64 @@ fn renderer_cases() {
         assert!(played >= 32 && count("audio_local_drop", &counts) > 0);
         assert_eq!(played + count("audio_local_drop", &counts), sound.len() as i64);
     }
+    fill_cases(&sound);
     eprintln!("renderer_cases: ok");
+}
+
+/// `audio51` on AudioRenderer alone. Each step: ms the device plays first, what
+/// arrives in that picture, and the ms made up and owed once it was taken.
+fn fill_cases(sound: &[Bytes]) {
+    let forty = encode_blocks(12, 1_920);
+    let gone = Bytes::new;
+    let some = |from: usize, n: usize| sound[from..from + n].to_vec();
+    let run = |name: &str, steps: Vec<(usize, Vec<Bytes>, u64)>| {
+        select(Mode::Fill);
+        DEVICE.with_borrow_mut(|d| *d = Device { heard: Some(vec![]), ..Default::default() });
+        let mut renderer = player::AudioRenderer::new(&AudioSubsystem).unwrap();
+        let (mut sent, mut real) = (0, vec![]);
+        for (n, (played, packets, fill)) in steps.into_iter().enumerate() {
+            DEVICE.with_borrow_mut(|d| if d.playing { let n = d.queue.len().min(played * 96); d.queue.drain(..n); });
+            real.extend(packets.iter().filter(|p| !p.is_empty()).cloned());
+            sent = real.len();
+            renderer.submit_packets(packets);
+            settle(sent);
+            assert_eq!(stream51::get(Count::AudioFillMs), fill, "{name}, step {n}");
+        }
+        (real, DEVICE.with_borrow(|d| d.heard.clone().unwrap()), stream51::get(Count::AudioOwedMaxMs), stream51::get(Count::AudioEmpty))
+    };
+    // 80 ms play, 45 pass: two blocks come and then the packets, only late. The
+    // filling continues the sound, and the sound goes on as if it had not been there.
+    let steps = vec![(0, some(0, 4), 0), (0, vec![], 0), (45, vec![], 0), (5, vec![], 20), (20, vec![], 20), (5, vec![], 40), (5, some(4, 4), 40), (0, vec![], 40)];
+    let (real, heard, owed, empty) = run("late", steps);
+    assert_eq!((owed, empty), (40, 0));
+    let r = reference(real.iter().map(|p| Some(&p[..])));
+    let split = 4 * BLOCK * 2;
+    let made_up = reference(real[..4].iter().map(|p| Some(&p[..])).chain([None, None]));
+    assert!(heard[..split] == r.pcm[..split], "before");
+    assert!(heard[split..split + 2 * BLOCK * 2] == made_up.pcm[split..], "the filling is not what libopus says");
+    assert!(heard[split + 2 * BLOCK * 2..] == r.pcm[split..], "the decoder was disturbed");
+    // Three in a row and no more; then it runs dry once and owes nothing.
+    let mut steps = vec![(0, some(0, 4), 0), (0, vec![], 0), (45, vec![], 0)];
+    steps.extend([20, 40, 40, 60, 60].map(|ms| (17, vec![], ms)));
+    steps.extend([(40, vec![], 60), (17, some(4, 4), 60), (17, vec![], 60), (45, vec![], 60), (5, vec![], 80)]);
+    let (_, _, owed, empty) = run("cut", steps);
+    assert_eq!((owed, empty), (60, 1));
+    // Nothing on time, one loss certain: it pays for one block and allows another.
+    let steps = vec![
+        (0, some(0, 4), 0), (0, vec![], 0), (45, vec![], 0), (5, vec![], 20), (20, vec![], 20), (5, vec![], 40),
+        (0, some(4, 1), 40), (15, vec![], 40), (30, vec![], 40), (5, some(5, 1), 60), (0, vec![], 60), (45, vec![], 60), (2, vec![], 60),
+        (0, vec![gone(), gone(), sound[6].clone()], 60), (0, vec![], 60), (15, vec![], 80), (5, vec![], 100),
+    ];
+    let (_, _, owed, empty) = run("debt", steps);
+    assert_eq!((owed, empty), (60, 0));
+    // Blocks of 40 ms: 40 owed, and after real sound 40 more would pass the limit.
+    let steps = vec![
+        (0, forty[..2].to_vec(), 0), (0, vec![], 0), (45, vec![], 0), (5, vec![], 40), (0, forty[2..3].to_vec(), 40),
+        (0, vec![], 40), (75, vec![], 40), (5, vec![], 40), (5, vec![], 40),
+    ];
+    let (_, _, owed, empty) = run("40 ms", steps);
+    assert_eq!((owed, empty), (40, 0));
+    eprintln!("fill_cases: ok");
 }
 
 fn main() {
@@ -550,7 +638,7 @@ fn main() {
         Network { late: 20, late_ms: 130, ..n("tras 6", 0, 1, 0) },
         n("desorden 90", 0, 1, 90), n("desorden 110", 0, 1, 110), n("desorden 130", 0, 1, 130),
     ];
-    println!("red,semilla,modo,perdidos,detectados,ambiguos,tarde,plc_ms,vaciados,silencio_ms,borrados,cola_p50,cola_p95,cola_p99,recv_p50_ns,recv_p95_ns,recv_p99_ns,retencion_max_ms,rec,rec_de_menos,rec_de_mas");
+    println!("red,semilla,modo,perdidos,detectados,ambiguos,tarde,plc_ms,vaciados,silencio_ms,borrados,cola_p50,cola_p95,cola_p99,recv_p50_ns,recv_p95_ns,recv_p99_ns,retencion_max_ms,rec,rec_de_menos,rec_de_mas,relleno_ms,deuda_max_ms,cola_final_p50");
     let other_window = std::env::var_os("AUDIO_OTHER_WINDOW").is_some();
     let (mut decode_ns, mut conceal_ns) = (vec![], vec![]);
     for net in networks.into_iter().skip(only).take(1) {
@@ -558,11 +646,11 @@ fn main() {
             let (arrivals, lost) = journey(net, seed, sound.len());
             // The order rotates with the seed. Only the cost of `receive` depends
             // on it; the rest runs on the virtual clock.
-            let mut modes = [Mode::Control, Mode::Observe, Mode::Plc];
-            play(modes[seed as usize % 3], &sound[..500.min(sound.len())], &arrivals[..400.min(arrivals.len())]);
+            let mut modes = [Mode::Control, Mode::Observe, Mode::Plc, Mode::Fill];
+            play(modes[seed as usize % 4], &sound[..500.min(sound.len())], &arrivals[..400.min(arrivals.len())]);
             let mut played: Vec<(Mode, Outcome)> = vec![];
             let mut rows = vec![];
-            modes.rotate_left(seed as usize % 3);
+            modes.rotate_left(seed as usize % 4);
             for mode in modes {
                 let mut o = play(mode, &sound, &arrivals);
                 let c = |name: &str| o.counts[name];
@@ -570,7 +658,7 @@ fn main() {
                     c("audio_lost"), c("audio_ambiguous"), c("audio_late"), c("audio_plc_ms"), o.empties,
                     o.silence_us / 1_000, o.clears, pct(&mut o.depth_ms, 50), pct(&mut o.depth_ms, 95), pct(&mut o.depth_ms, 99),
                     pct(&mut o.receive_ns, 50), pct(&mut o.receive_ns, 95), pct(&mut o.receive_ns, 99));
-                if mode != Mode::Control {
+                if matches!(mode, Mode::Observe | Mode::Plc) {
                     assert_eq!((c("audio_empty"), c("audio_clear"), c("audio_local_drop")), (o.empties.into(), o.clears.into(), 0));
                     // Every hole in what came out, and nothing else, is a detected loss.
                     let order: Vec<u32> = o.recorded.iter().map(|p| p.0.wrapping_sub(FIRST_TS) / 960).collect();
@@ -584,8 +672,16 @@ fn main() {
                     assert_eq!(c("audio_lost_ms"), c("audio_lost") * 20);
                 }
                 let marks = o.delivered.iter().filter(|p| p.is_empty()).count();
-                assert!(mode == Mode::Plc || marks == 0);
-                if marks == 0 {
+                assert!(matches!(mode, Mode::Plc | Mode::Fill) || marks == 0);
+                if mode == Mode::Fill {
+                    // Take the filling out: what is left is every packet, decoded as if
+                    // nothing had been made up, late or lost.
+                    let r = reference(o.delivered.iter().filter(|p| !p.is_empty()).map(|p| Some(&p[..])));
+                    let mut left = o.heard.chunks(BLOCK * 2);
+                    let extra = r.pcm.chunks(BLOCK * 2).map(|real| left.by_ref().take_while(|b| *b != real).count()).sum::<usize>();
+                    assert_eq!((extra + left.count()) as u64 * 20, o.fill_ms, "the real sound changed");
+                    assert!(o.owed_max_ms <= 60, "{} {seed}: owes {}", net.name, o.owed_max_ms);
+                } else if marks == 0 {
                     let r = reference(o.delivered.iter().map(|p| Some(&p[..])));
                     assert!(r.pcm == o.heard, "PCM is not what libopus says");
                     decode_ns.extend(r.decode_ns);
@@ -604,17 +700,17 @@ fn main() {
                 o.heard = vec![];
                 // How long the packet before a hole, or the last one, was held.
                 row += &format!(",{}", o.held_us / 1_000);
-                rows.push((mode, row));
+                                rows.push((mode, row, format!("{},{},{}", o.fill_ms, o.owed_max_ms, o.final_ms)));
                 played.push((mode, o));
             }
             let base = played.remove(played.iter().position(|(mode, _)| *mode == Mode::Control).unwrap()).1;
-            for (mode, row) in rows {
+            for (mode, row, more) in rows {
                 let recorded = played.iter().find(|(m, _)| *m == mode).map_or(&base.recorded, |(_, o)| &o.recorded);
                 let missing = |a: &[(u32, Vec<u8>)], b: &[(u32, Vec<u8>)]| {
                     let have: std::collections::HashSet<u32> = b.iter().map(|p| p.0).collect();
                     a.iter().filter(|p| !have.contains(&p.0)).count()
                 };
-                println!("{row},{},{},{}", recorded.len(), missing(&base.recorded, recorded), missing(recorded, &base.recorded));
+                println!("{row},{},{},{},{more}", recorded.len(), missing(&base.recorded, recorded), missing(recorded, &base.recorded));
             }
             for (mode, o) in &played {
                 if other_window && *mode == Mode::Plc {
@@ -624,8 +720,9 @@ fn main() {
                 assert!(real.eq(base.delivered.iter()), "the packets changed");
                 assert!(o.recorded == base.recorded, "the recording changed");
                 let made_up = o.counts["audio_plc_ms"] as usize * 96;
-                assert!(made_up > 0 || o.sound == base.sound, "the sound changed");
-                assert!(made_up == 0 || *mode == Mode::Plc && o.counts["audio_lost"] > 0);
+                assert!(made_up > 0 || o.fill_ms > 0 || o.sound == base.sound, "the sound changed");
+                let made_up = made_up + o.fill_ms as usize * 96;
+                assert!(made_up == 0 || *mode == Mode::Fill || *mode == Mode::Plc && o.counts["audio_lost"] > 0);
                 assert_eq!(o.sound.0 - base.sound.0, made_up);
             }
         }

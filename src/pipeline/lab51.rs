@@ -8,7 +8,7 @@
 //! - `recover51.on`: offer again a PLI that the cooldown dropped, see
 //!   recover51.rs.
 //! - `540p51.on`: ask the console for 960x540, see `PANEL`.
-//! - `audio51.on`: hold back playback after a local gap, see audio_hold.rs.
+//! - `audio51.on`: make up sound just before playback runs out, see audio.rs.
 //! - `vsync51.on`: change the picture at the vertical blank, see sync_present.rs.
 //!
 //! `recover51.on` and the last three are for Balance only and work without
@@ -162,6 +162,11 @@ pub(crate) fn withdraw_panel() {
     FLAGS.fetch_and(!SIZE, Release);
 }
 
+/// `vsync51` stops for the rest of the session: the display did not answer.
+pub(crate) fn withdraw_vsync() {
+    FLAGS.fetch_and(!VSYNC, Release);
+}
+
 /// Switches of this session for `stream51.txt`.
 pub(crate) fn describe() -> String {
     let flags = FLAGS.load(Relaxed);
@@ -200,6 +205,11 @@ pub(crate) fn panel() -> Option<(u32, u32)> {
 #[inline]
 pub(crate) fn audio() -> bool {
     has(AUDIO)
+}
+/// The receiver marks certain losses for the player.
+#[inline]
+pub(crate) fn marks_losses() -> bool {
+    has(PLC | AUDIO)
 }
 #[inline]
 pub(crate) fn vsync() -> bool {

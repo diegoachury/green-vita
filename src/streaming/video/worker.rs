@@ -1,7 +1,7 @@
 use super::decoder::{DecodeStatus, HwVideoDecoder};
 use super::drain::{self, DrainPolicy};
 use super::metrics;
-use crate::pipeline::recovery;
+use crate::pipeline::recovery::{self, lab51, stream51::{self, Count}};
 use super::{
     DecodedFrame, DecoderConfig, DirectVideoOutput, DirectVideoTargetGuard, VideoTextureTarget,
 };
@@ -670,6 +670,24 @@ fn run_decode_loop(
     }
 }
 
+/// Shows a finished picture from this thread: at once, or at the next blank with
+/// `vsync51`. False if the display took neither, only with that trial: the buffer
+/// is then still free, and what was on screen stays.
+fn hand_to_display(target: super::VideoTextureTarget, width: u32, height: u32) -> bool {
+    use crate::shell::direct_present::{present_at_blank, present_target};
+    if !lab51::vsync() {
+        present_target(target.ptr, target.pitch, 4, 0, width, height);
+        return true;
+    }
+    let started_at = Instant::now();
+    let handed = present_at_blank(target.ptr, target.pitch, width, height);
+    let call_us = started_at.elapsed().as_micros() as u64;
+    stream51::add(Count::SyncCallUs, call_us);
+    stream51::max(Count::SyncCallMaxUs, call_us);
+    stream51::add(if handed { Count::SyncHanded } else { Count::SyncFailed }, 1);
+    handed || present_target(target.ptr, target.pitch, 4, 0, width, height)
+}
+
 fn decode_queued_access_unit(
     decoder: &mut Option<HwVideoDecoder>,
     config: DecoderConfig,
@@ -708,17 +726,26 @@ fn decode_queued_access_unit(
     // Stage 3: a stale frame arrives with its scratch texture pre-locked by
     // the caller; the normal path locks the display ring as before.
     let lock_started_at = Instant::now();
+    let mut retire = retire;
+    // `vsync51`: with every buffer still in use by the display, this picture is
+    // decoded unseen, so that the ones after it keep their reference.
+    let mut unseen = || {
+        let target = lab51::vsync().then(|| direct_output.lock_scratch_target()).flatten()?;
+        stream51::add(Count::SyncNoBuffer, 1);
+        retire = true;
+        Some(target)
+    };
     let direct_target = match scratch {
         Some(target) => target,
         None if present => {
-            let Some(target) = direct_output.lock_present_target() else {
+            let Some(target) = direct_output.lock_present_target().or_else(&mut unseen) else {
                 metrics::METRICS.skipped.fetch_add(1, Ordering::Relaxed);
                 return report;
             };
             target
         }
         None => {
-            let Some(target) = direct_output.lock_decode_target() else {
+            let Some(target) = direct_output.lock_decode_target().or_else(&mut unseen) else {
                 // Do not decode until the renderer has registered its two GXM textures. There is no
                 // legacy output buffer to copy from anymore.
                 metrics::METRICS.skipped.fetch_add(1, Ordering::Relaxed);
@@ -808,15 +835,11 @@ fn decode_queued_access_unit(
                 // B4: on screen now, from this thread. The state lock is still
                 // held, so the surface cannot free the buffer underneath.
                 let t = direct_target.target;
-                crate::shell::direct_present::present_target(
-                    t.ptr,
-                    t.pitch,
-                    4,
-                    0,
-                    direct_output.width,
-                    direct_output.height,
-                );
+                if !hand_to_display(t, direct_output.width, direct_output.height) {
+                    return report;
+                }
                 let presented_at = Instant::now();
+                stream51::estimate(presented_at);
                 // 0.5.47: the stats HUD goes into the frame itself (see
                 // `hud_overlay`), so a HUD no longer forces the UI path. It is
                 // drawn AFTER the flip so the picture never waits for it (the

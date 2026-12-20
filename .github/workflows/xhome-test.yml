@@ -106,6 +106,8 @@ jobs:
           done
           XHOME_LAB=1 rustc --edition=2024 --test tools/rtc_host_test.rs -o /tmp/lab-startup
           /tmp/lab-startup startup_ astra51:: recover51_ --test-threads=1
+          XHOME_LAB=1 rustc --edition=2024 --test tools/channel51_test.rs -o /tmp/lab-channel
+          /tmp/lab-channel only_540p51_changes --test-threads=1
           rustc --edition=2024 --test src/streaming/input.rs -o /tmp/input
           /tmp/input
           for module in arrivals downlink_lab xhome dashboard recovery; do

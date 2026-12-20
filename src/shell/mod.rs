@@ -465,7 +465,13 @@ pub async fn run(mut app: App) -> Result<()> {
             let mut since_input_poll = Duration::ZERO;
             // A fired quick-menu combo ends the wait: the next iteration
             // opens the menu at once.
-            while !menu_combo_pending && vblank_count() == vblank_at_start {
+            // Seen to change while polling, so its time is known to about 1 ms.
+            let (mut polled, mut blank) = (false, vblank_at_start);
+            while !menu_combo_pending && {
+                blank = vblank_count();
+                blank == vblank_at_start
+            } {
+                polled = true;
                 // Latency (2026-11-26): do not sit out the whole vblank when a
                 // new frame is already waiting. The pickup is the vblank phase,
                 // not vsync (the renderer has no PRESENTVSYNC), so breaking
@@ -489,6 +495,9 @@ pub async fn run(mut app: App) -> Result<()> {
                         &rear_touch_buttons,
                     );
                 }
+            }
+            if polled && blank != vblank_at_start {
+                crate::pipeline::recovery::stream51::blank_seen();
             }
         }
         #[cfg(not(target_os = "vita"))]
