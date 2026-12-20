@@ -1,5 +1,5 @@
 import unittest
-from xhome_profiles import KEYS, read, summarize
+from xhome_profiles import LAB, KEYS, read, summarize
 
 
 def example():
@@ -31,3 +31,31 @@ class ProfileSummary(unittest.TestCase):
                         [a,b,c[1:],d], [a,b,c.replace("2,", "3,", 1),d]]:
             with self.assertRaises(ValueError):
                 read(invalid)
+
+    def test_legacy_zero_age_is_unavailable(self):
+        lines = example()
+        lines[1] = lines[1].replace("47000", "0")
+        r = summarize(read(lines))
+        self.assertEqual(r["Edad p95"], "—")
+        self.assertNotIn("Vaciados de audio", r)
+
+    def test_lab_route_and_coverage(self):
+        lines = example()
+        lines[0] += ",au_idr_submitted," + ",".join(LAB)
+        def extras(**values):
+            return ",0," + ",".join(str(values.get(k, 0)) for k in LAB)
+        lines[1] += extras(observe51=1, direct51=-1, menu51=-1, age_valid=27, audio_local_drop=2)
+        lines[2] += extras(observe51=1, menu51=1, menu_enter=1, audio_lost=3, audio_empty=1)
+        out = summarize(read(lines))
+        self.assertEqual(out["Edad válida %"], 90)
+        self.assertEqual(out["Audio perdido"], 3)
+        self.assertEqual(out["Audio rechazado local"], 2)
+        self.assertEqual(out["Vaciados de audio"], 1)
+        self.assertEqual(out["Entradas al menú"], 1)
+        for kw in [dict(plc51=1), dict(observe51=1, plc51=1, pli51=1), dict(observe51=1, menu51=2),
+                   dict(observe51=1, plc51=1), dict(observe51=1, audio_lost=-1)]:
+            lines[2] = example()[2] + extras(**kw)
+            with self.assertRaises(ValueError):
+                read(lines)
+        with self.assertRaises(ValueError):
+            read([lines[0].replace("age_valid", "unused")] + lines[1:])

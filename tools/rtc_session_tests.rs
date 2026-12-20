@@ -9,6 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
+#[path = "astra51.rs"]
+mod astra51;
+#[path = "video_damage_tests.rs"]
+mod video_damage_tests;
+
 const PT: u8 = 102;
 const RTX_PT: u8 = 103;
 const FRAME: u32 = 1500; // 90 kHz / 60 fps

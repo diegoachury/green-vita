@@ -224,6 +224,7 @@ video_metrics! {
 /// The last timestamp survives CSV drains and is cleared at session startup.
 pub(crate) fn presented(at: std::time::Instant) {
     presented_us(present_clock_us(at));
+    crate::pipeline::recovery::presented();
 }
 
 fn present_clock_us(at: std::time::Instant) -> u64 {
@@ -266,14 +267,18 @@ pub(crate) static METRICS_CSV_LOG: LazyLock<Mutex<Option<crate::streaming::video
 /// Sets the global static to a freshly opened log (header-on-open semantics).
 /// Called once from RtcSession::new so the first CSV rows cannot report
 /// the previous session's values.
-pub(crate) fn init_csv_log() {
+/// Returns the log's time zero, for the recovery trace to share.
+pub(crate) fn init_csv_log() -> std::time::Instant {
     // Flush any previous session's log that never got flushed, then replace with a fresh log.
     if let Some(old) = METRICS_CSV_LOG.lock().unwrap().take() {
         old.flush();
     }
-    *METRICS_CSV_LOG.lock().unwrap() = Some(crate::streaming::video::metrics_log::MetricsCsvLog::new());
+    let log = crate::streaming::video::metrics_log::MetricsCsvLog::new();
+    let epoch = log.started_at;
+    *METRICS_CSV_LOG.lock().unwrap() = Some(log);
     // 0.5.16: the decoder drain log shares the CSV's session lifetime.
     crate::streaming::video::drain::begin_session();
+    epoch
 }
 
 pub fn video_performance_summary() -> String {
@@ -331,6 +336,12 @@ pub fn video_performance_summary() -> String {
     /// Called from RtcWorker::drop after session teardown; no filesystem I/O during session.
     /// Sets the global log to None after flush so a new session starts clean.
     pub(crate) fn flush_csv_log() {
+        if crate::pipeline::recovery::lab51::enabled() {
+            // A freeze that never ended has no later row, so the trace closes
+            // with it. Before the other files: writing them would look like one.
+            crate::pipeline::recovery::observe_gap(present_open_gap_us(std::time::Instant::now()));
+            crate::pipeline::recovery::flush();
+        }
         let mut log = METRICS_CSV_LOG.lock().unwrap();
         if let Some(log) = log.as_ref() {
             log.flush();

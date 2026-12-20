@@ -52,37 +52,9 @@ pub(crate) struct VideoSampleStats {
     pub nack_requests: Vec<(u16, u16)>,
 }
 
-pub(super) struct AudioRtp {
-    pub(super) recording: crate::pipeline::recording::Feed,
-    samples: SampleBuilder<OpusPacket>,
-    payload_type: u8,
-}
-
-impl AudioRtp {
-    pub(super) fn new(sample_rate: u32, payload_type: u8) -> Self {
-        Self {
-            recording: Default::default(),
-            samples: SampleBuilder::new(AUDIO_MAX_LATE_PACKETS, OpusPacket, sample_rate)
-                .with_max_time_delay(std::time::Duration::from_millis(80)),
-            payload_type,
-        }
-    }
-
-    pub(super) fn receive(&mut self, packet: Packet, audio_packets: &mut Vec<Bytes>) {
-        if packet.header.payload_type != self.payload_type {
-            return;
-        }
-
-        self.samples.push(packet);
-        while audio_packets.len() < MAX_PENDING_AUDIO_PACKETS {
-            let Some(sample) = self.samples.pop() else {
-                break;
-            };
-            self.recording.audio(sample.packet_timestamp, &sample.data);
-            audio_packets.push(sample.data);
-        }
-    }
-}
+#[path = "audio_rtp.rs"]
+mod audio_rtp;
+pub(super) use audio_rtp::AudioRtp;
 
 pub(crate) struct VideoRtp {
     pub(super) recording: crate::pipeline::recording::VideoTap,
@@ -151,6 +123,12 @@ pub(crate) struct VideoRtp {
     admitted_idr: Option<u32>,
     /// Packet being processed: its RTP timestamp and socket arrival (RX_CLOCK).
     completing: Option<(u32, u64)>,
+    /// greenvita-51 (Lab, off by default): passive diagnosis, and the request of
+    /// a damage episode while the opt-in experiment holds it back.
+    watch: video_damage::Watch,
+    damage_ask: video_damage::DamageAsk,
+    /// The decode queue has taken an IDR in this session.
+    playing: bool,
 }
 
 /// 8b (STAGE8-REDO-SPEC §6.1): a completed AU handed to `finish_au`.
@@ -202,6 +180,9 @@ impl VideoRtp {
             repairs: crate::pipeline::recovery::repair::Episodes::new(),
             admitted_idr: None,
             completing: None,
+            watch: video_damage::Watch::new(),
+            damage_ask: Default::default(),
+            playing: false,
         }
     }
 
@@ -222,6 +203,14 @@ impl VideoRtp {
         use crate::pipeline::recovery::{note, Kind};
         if self.repairs.open(origin, Instant::now()) {
             note(Kind::RepairOpen, 0, origin as u32);
+        }
+    }
+
+    /// Once per pump, after every other source of requests and before the gate.
+    pub(super) fn poll_damage_ask(&mut self, keyframe_requested: &mut bool, now: Instant) {
+        let merge = *keyframe_requested || !lab51::defer_pli();
+        if self.damage_ask.poll(merge, now) {
+            *keyframe_requested = true;
         }
     }
 
@@ -263,6 +252,12 @@ impl VideoRtp {
         let arrival = self.socket_stamp.take();
         let now_us = RX_CLOCK.elapsed().as_micros() as u64;
         self.timing.record(arrival, now_us);
+        self.watch.advance(arrival.unwrap_or(now_us));
+        // Looked up once per packet: it takes a lock.
+        let is_rtx = crate::api::streaming::rtc::media::is_negotiated_rtx_pt(packet.header.payload_type);
+        if !is_rtx {
+            self.watch.packet(packet.header.ssrc, packet.header.sequence_number);
+        }
         let id = NEG_TWCC_EXT_ID.load(Ordering::Relaxed);
         if id != 0
             && let Some(ext) = packet.header.extensions.iter().find(|ext| ext.id == id)
@@ -275,7 +270,7 @@ impl VideoRtp {
             }
         }
         if packet.payload.is_empty() {
-            if !crate::api::streaming::rtc::media::is_negotiated_rtx_pt(packet.header.payload_type) {
+            if !is_rtx {
                 self.recording.padding(packet.header.sequence_number);
             }
             if self.next_sequence == Some(packet.header.sequence_number) {
@@ -287,8 +282,7 @@ impl VideoRtp {
         // to primary by RtxSsrcRewrite. Unwrap the 2-byte original seq and feed
         // ONLY the authority assembler: no census/RR/dump/ring/Q bookkeeping
         // (duplicates must not disturb stream stats — 0.2.5 proven semantics).
-        if crate::api::streaming::rtc::media::is_negotiated_rtx_pt(packet.header.payload_type)
-        {
+        if is_rtx {
             return self.receive_rtx(worker, packet, keyframe_requested, arrival, now_us);
         }
         self.nack_clock.on_packet(
@@ -565,6 +559,11 @@ impl VideoRtp {
         self.last_frame_timestamp = Some(au.timestamp);
 
         let unit = inspect_h264_access_unit(&data);
+        if lab51::defer_pli()
+            && self.damage_ask.complete(au.timestamp, unit.has_idr, Instant::now())
+        {
+            *keyframe_requested = true;
+        }
         use crate::pipeline::recovery::{note, Kind};
         if unit.has_idr {
             note(Kind::IdArrival, au.timestamp, data.len() as u32);
@@ -693,6 +692,8 @@ impl VideoRtp {
         if unit.has_idr && accepted {
             self.repairs.admitted(submitted_at);
             self.admitted_idr = Some(au.timestamp);
+            self.playing = true;
+            self.damage_ask.repaired(au.timestamp);
             if self.safe_recovery {
                 self.end_incident();
                 if std::mem::take(&mut self.waiting_for_keyframe) {
@@ -978,6 +979,7 @@ impl VideoRtp {
         if via_hold && matches!(outcome, AssemblyOutcome::Complete(_)) {
             METRICS.sh_hold_saved.fetch_add(1, Ordering::Relaxed);
         }
+        self.watch.resolved(watched(&outcome, self.playing));
         match outcome {
             AssemblyOutcome::Complete(desc) => {
                 let au = ResolvedAu {
@@ -1008,7 +1010,19 @@ impl VideoRtp {
                 // keyframe once per episode instead of waiting for the
                 // damage_score threshold or the 30 s console IDR.
                 self.open_repair(Origin::Damage);
-                self.taint_reference_chain(keyframe_requested);
+                // Only the request that opens an episode may wait, and only if
+                // nothing else needs an IDR already.
+                let opening = self.playing && !self.recovery_open();
+                let mut ask = false;
+                self.taint_reference_chain(&mut ask);
+                if lab51::defer_pli() {
+                    if desc.is_idr {
+                        ask |= self.damage_ask.release(Instant::now());
+                    } else if ask && opening && self.damage_ask.hold(desc.rtp_ts, Instant::now()) {
+                        ask = false;
+                    }
+                }
+                *keyframe_requested |= ask;
                 self.record_damage(worker);
                 if self.safe_recovery && desc.is_idr {
                     // The frames behind it predict from this lost IDR.
@@ -1090,6 +1104,7 @@ impl VideoRtp {
         seen_us: u64,
     ) {
         let mut frame_was_damaged = false;
+        self.watch.advance(seen_us);
         let now = if self.clock.enabled() {
             // Datagrams still in the FIFO may hold the repair: stop the clock at
             // the last one read. `seen_us` is "now" when the FIFO is empty.
@@ -1184,6 +1199,10 @@ impl VideoRtp {
         let mut stats = VideoSampleStats::default();
         let mut frame_was_damaged = false;
         METRICS.rtx_packets_received.fetch_add(1, Ordering::Relaxed);
+        if let [high, low, ..] = packet.payload[..] {
+            // Also of a packet that carried only padding.
+            self.watch.repair(u16::from_be_bytes([high, low]));
+        }
         if packet.payload.len() < 3 {
             // RTX must carry the 2-byte OSN + at least 1 payload byte.
             METRICS.rtp_invalid.fetch_add(1, Ordering::Relaxed);
@@ -1261,6 +1280,21 @@ impl VideoRtp {
         }
         ranges
     }
+}
+
+/// What the passive diagnosis sees of an outcome.
+fn watched(outcome: &AssemblyOutcome, playing: bool) -> video_damage::Unit {
+    let (ts, first, last, damaged) = match outcome {
+        AssemblyOutcome::Complete(desc) => (desc.rtp_ts, Some(desc.first_seq), Some(desc.last_seq), false),
+        AssemblyOutcome::Damaged(desc) => (
+            desc.rtp_ts,
+            desc.had_first_slice.then_some(desc.first_seq),
+            desc.marker_seen.then_some(desc.last_seq),
+            true,
+        ),
+        AssemblyOutcome::Discarded { rtp_ts, .. } => (*rtp_ts, None, None, true),
+    };
+    video_damage::Unit { ts, first, last, damaged, playing }
 }
 
 pub(crate) fn color_matrix_label(code: u8) -> String {
@@ -1430,6 +1464,11 @@ pub(super) fn shadow_us(rx_us: u64) -> u64 {
         .saturating_duration_since(*SHADOW_CLOCK)
         .as_micros() as u64
 }
+
+use crate::pipeline::recovery::lab51;
+// Declared here so every host harness of this file gets it too.
+#[path = "video_damage.rs"]
+mod video_damage;
 
 #[cfg(test)]
 #[path = "rtp_tests.rs"]

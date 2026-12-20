@@ -37,12 +37,12 @@ jobs:
           rustc --edition=2024 --test tools/recording_test.rs -o /tmp/recording
           /tmp/recording
           export CARGO_PKG_VERSION=host
-          for test in tools/presentation_test tools/rtc_host_test tools/decode_host_test src/pipeline/media_clock src/api/streaming/rtc/service src/streaming/video/idr_admission src/api_xbox/streaming/ice_repost; do
+          for test in tools/presentation_test tools/metrics51_test tools/rtc_host_test tools/decode_host_test src/pipeline/media_clock src/api/streaming/rtc/service src/streaming/video/idr_admission src/api_xbox/streaming/ice_repost; do
             rustc --edition=2024 --test "$test.rs" -o /tmp/lab-test
             /tmp/lab-test --test-threads=1
           done
           XHOME_LAB=1 rustc --edition=2024 --test tools/rtc_host_test.rs -o /tmp/lab-startup
-          /tmp/lab-startup startup_ --test-threads=1
+          /tmp/lab-startup startup_ astra51:: --test-threads=1
           rustc --edition=2024 --test src/streaming/input.rs -o /tmp/input
           /tmp/input
           for module in arrivals downlink_lab xhome dashboard recovery; do

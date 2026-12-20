@@ -1,6 +1,7 @@
 use super::decoder::{DecodeStatus, HwVideoDecoder};
 use super::drain::{self, DrainPolicy};
 use super::metrics;
+use crate::pipeline::recovery;
 use super::{
     DecodedFrame, DecoderConfig, DirectVideoOutput, DirectVideoTargetGuard, VideoTextureTarget,
 };
@@ -443,6 +444,8 @@ fn run_decode_loop(
                     continue;
                 }
                 let loop_started_at = Instant::now();
+                let rtp_ts = access_unit.rtp_ts;
+                recovery::dequeued(rtp_ts, access_unit.queued_at, access_units.len());
                 let (idr, queued_in) = (access_unit.is_idr.then_some(access_unit.rtp_ts), access_unit.generation);
                 // An IDR neither decoded nor superseded: the stream still
                 // depends on it.
@@ -579,8 +582,12 @@ fn run_decode_loop(
                     if !catching_up {
                         sleep(budget.saturating_sub(work));
                     }
+                    let slept_us = slept_from.elapsed().as_micros();
+                    if !catching_up && budget > work {
+                        recovery::waited(rtp_ts, slept_us as u64);
+                    }
                     pace_work_us += (work.as_micros() as f32 - pace_work_us) / 60.0;
-                    pace_sleep_us += (slept_from.elapsed().as_micros() as f32 - pace_sleep_us) / 60.0;
+                    pace_sleep_us += (slept_us as f32 - pace_sleep_us) / 60.0;
                     metrics::METRICS
                         .dec_loop_max_us
                         .fetch_max(loop_started_at.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -648,7 +655,12 @@ fn run_decode_loop(
                 // decode keeps the decoder gated by the display while still
                 // retiring stale pictures without publishing them.
                 if !paced_by_call {
-                    sleep(scheduler.yield_after_decode(access_units.len()));
+                    let pause = scheduler.yield_after_decode(access_units.len());
+                    let slept_from = Instant::now();
+                    sleep(pause);
+                    if !pause.is_zero() {
+                        recovery::waited(rtp_ts, slept_from.elapsed().as_micros() as u64);
+                    }
                 }
                 metrics::METRICS
                     .dec_loop_max_us
@@ -766,6 +778,9 @@ fn decode_queued_access_unit(
         Kind::DecodeError
     } else if access_unit.is_idr { Kind::IdDecoded } else { Kind::Decoded };
     note(kind, access_unit.rtp_ts, decode_call_us as u32);
+    if kind == Kind::IdDecoded {
+        recovery::idr_decoded(access_unit.rtp_ts, access_unit.queued_at);
+    }
     metrics::METRICS.decode_us.store(decode_call_us, Ordering::Relaxed);
     metrics::METRICS
         .dec_call_max_us
@@ -836,7 +851,9 @@ fn decode_queued_access_unit(
                     .fetch_max(pipeline_age_us, Ordering::Relaxed);
                 // 0.5.45: received -> on screen for the picture actually
                 // shown (its own AU's origin, decoder-held time included).
-                if let Some(origin) = decoder.as_ref().and_then(|d| d.last_output_origin()) {
+                let origin = decoder.as_ref().and_then(|d| d.last_output_origin());
+                recovery::picture(access_unit.rtp_ts, origin, presented_at, true);
+                if let Some(origin) = origin {
                     crate::pipeline::recovery::repair::published(origin, presented_at);
                     let shown_age_us =
                         presented_at.saturating_duration_since(origin).as_micros() as u64;
@@ -856,7 +873,9 @@ fn decode_queued_access_unit(
                 metrics::METRICS.decoded.fetch_add(1, Ordering::Relaxed);
                 let (texture_index, generation) = direct_target.publish();
                 // Handed to the renderer, which shows it in its next loop.
-                if let Some(origin) = decoder.as_ref().and_then(|d| d.last_output_origin()) {
+                let origin = decoder.as_ref().and_then(|d| d.last_output_origin());
+                recovery::picture(access_unit.rtp_ts, origin, Instant::now(), false);
+                if let Some(origin) = origin {
                     crate::pipeline::recovery::repair::published(origin, Instant::now());
                 }
                 let pipeline_age_us = access_unit.queued_at.elapsed().as_micros() as u64;

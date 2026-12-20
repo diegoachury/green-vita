@@ -355,7 +355,16 @@ pub async fn run(mut app: App) -> Result<()> {
                 .streaming()
                 .map(|s| s.video_frame().is_some())
                 .unwrap_or(false);
+        // Read before the surface takes it: exactly the pictures it will count.
+        let sdl_picture = (crate::pipeline::recovery::episodes()
+            && surface.has_new_frame(app.state.streaming()))
+            .then(|| app.state.streaming().and_then(|s| s.video_frame()))
+            .flatten()
+            .map(|(_, frame)| frame.published_at);
         surface.sync_video_frame(app.state.streaming())?;
+        if let Some(published_at) = sdl_picture {
+            crate::pipeline::recovery::sdl_shown(published_at);
+        }
 
         // B4 (2026-12-13): with no UI to draw, the decoder thread presents
         // each frame itself (IMMEDIATE) and this loop only polls input. Set
@@ -368,6 +377,12 @@ pub async fn run(mut app: App) -> Result<()> {
             && surface.direct_framebuffers_active();
         crate::shell::direct_present::DECODER_PRESENTS
             .store(decoder_presents, std::sync::atomic::Ordering::Relaxed);
+        // Settings opened over the stream count as a menu too.
+        let menu = app.state.streaming().is_some() && !streaming_now(&app.state);
+        crate::pipeline::recovery::lab51::route(decoder_presents, menu);
+        crate::pipeline::recovery::screen(
+            app.state.streaming().is_some().then_some((decoder_presents, menu)),
+        );
         hud.update(&app, decoder_presents && overlay_needed, UI_SCALE);
 
         if ui_needed {
@@ -501,6 +516,11 @@ pub async fn run(mut app: App) -> Result<()> {
             }
         }
     }
+}
+
+/// The game is on screen, with no menu over it.
+fn streaming_now(state: &AppState) -> bool {
+    matches!(state, AppState::Streaming(s) if !s.paused)
 }
 
 /// Pause-menu edge guard: true while the pause menu is open. The first sample

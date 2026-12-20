@@ -468,7 +468,7 @@ async fn run_session<B: super::session::RtcSessionBackend>(
 
         let audio_packets = std::mem::take(&mut session.audio.packets);
         if !audio_packets.is_empty() {
-            send_lossy(&audio_tx, audio_packets);
+            send_audio(&audio_tx, audio_packets);
         }
 
         if let Some(frame) = session.video.latest_frame.take() {
@@ -596,6 +596,15 @@ fn drain_commands<B: super::session::RtcSessionBackend>(
 fn send_lossy<T>(sender: &SyncSender<T>, value: T) {
     match sender.try_send(value) {
         Ok(()) | Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {}
+    }
+}
+
+/// As `send_lossy`, counting what the app was too slow to take.
+fn send_audio(sender: &SyncSender<Vec<bytes::Bytes>>, packets: Vec<bytes::Bytes>) {
+    use crate::pipeline::recovery::lab51;
+    if let Err(TrySendError::Full(lost)) = sender.try_send(packets) {
+        let packets = lost.iter().filter(|packet| !packet.is_empty()).count();
+        lab51::add(lab51::Key::AudioLocalDrop, packets as u64);
     }
 }
 

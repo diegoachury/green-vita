@@ -67,6 +67,14 @@ impl<T, E: fmt::Display> Context<T> for std::result::Result<T, E> {
         self.map_err(|e| Error(format!("{}: {e}", c())))
     }
 }
+impl<T> Context<T> for Option<T> {
+    fn context<C: fmt::Display>(self, c: C) -> Result<T> {
+        self.ok_or_else(|| Error::msg(c))
+    }
+    fn with_context<C: fmt::Display>(self, c: impl FnOnce() -> C) -> Result<T> {
+        self.ok_or_else(|| Error::msg(c()))
+    }
+}
 
 // ---- bytes -----------------------------------------------------------------
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -480,27 +488,147 @@ pub mod packet {
 }
 
 // ---- rtc_media -------------------------------------------------------------
+#[derive(Debug)]
+pub struct Sample {
+    pub data: Bytes,
+    pub packet_timestamp: u32,
+    pub prev_dropped_packets: u16,
+    pub prev_padding_packets: u16,
+}
 pub mod io {
+    /// The reorder buffer of rtc-media 0.20.0-rc.2 for Opus, where each packet
+    /// is a whole sample: same releases, same order, same dropped counts.
+    /// tools/audio_host.rs compares it with the original.
     pub mod sample_builder {
-        use crate::stubs::{Bytes, rtp};
-        pub struct Sample {
-            pub data: Bytes,
-            pub packet_timestamp: u32,
-        }
-        pub struct SampleBuilder<T>(std::collections::VecDeque<rtp::Packet>, std::marker::PhantomData<T>);
-        impl<T> SampleBuilder<T> {
-            pub fn new(_: u16, _: T, _: u32) -> Self {
-                Self(Default::default(), std::marker::PhantomData)
+        use crate::stubs::{Sample, rtp};
+        use std::cmp::Ordering::{self, *};
+        use std::collections::HashMap;
+        /// Sequence numbers from `.0` up to, not including, `.1`.
+        #[derive(Clone, Copy, Default)]
+        struct Span(u16, u16);
+        impl Span {
+            fn empty(self) -> bool {
+                self.0 == self.1
             }
-            pub fn with_max_time_delay(self, _: std::time::Duration) -> Self {
+            /// Where a sequence number falls: before, inside (Equal) or after.
+            fn side(self, seq: u16) -> Option<Ordering> {
+                let inside = seq.wrapping_sub(self.0) < self.1.wrapping_sub(self.0);
+                Some(match (self.empty(), inside) {
+                    (true, _) => return None,
+                    (_, true) => Equal,
+                    _ if self.0.wrapping_sub(seq) <= seq.wrapping_sub(self.1) => Less,
+                    _ => Greater,
+                })
+            }
+        }
+        pub struct SampleBuilder<T> {
+            max_late: u16,
+            max_units: u32,
+            rate: u32,
+            buffer: HashMap<u16, rtp::Packet>,
+            filled: Span,
+            active: Span,
+            ready: std::collections::VecDeque<Sample>,
+            dropped: u16,
+            kind: std::marker::PhantomData<T>,
+        }
+        impl<T> SampleBuilder<T> {
+            pub fn new(max_late: u16, _: T, rate: u32) -> Self {
+                Self {
+                    max_late,
+                    max_units: 0,
+                    rate,
+                    buffer: HashMap::new(),
+                    filled: Span::default(),
+                    active: Span::default(),
+                    ready: Default::default(),
+                    dropped: 0,
+                    kind: std::marker::PhantomData,
+                }
+            }
+            pub fn with_max_time_delay(mut self, delay: std::time::Duration) -> Self {
+                self.max_units = (u128::from(self.rate) * delay.as_millis() / 1_000) as u32;
                 self
             }
+            fn too_old(&self) -> bool {
+                let len = self.filled.1.wrapping_sub(self.filled.0);
+                let ts = |i: u16| self.buffer.get(&self.filled.0.wrapping_add(i)).map(|p| p.header.timestamp);
+                let (first, last) = ((0..len).find_map(ts), (1..len).rev().find_map(ts));
+                let Some((first, last)) = first.zip(last) else { return false };
+                self.max_units != 0 && last.wrapping_sub(first) > self.max_units
+            }
+            fn skip_head(&mut self) {
+                self.buffer.remove(&self.filled.0);
+                self.filled.0 = self.filled.0.wrapping_add(1);
+            }
+            fn purge_consumed(&mut self) {
+                if !self.filled.empty() && self.active.side(self.filled.0) == Some(Less) {
+                    self.skip_head();
+                }
+            }
             pub fn push(&mut self, packet: rtp::Packet) {
-                self.0.push_back(packet);
+                let seq = packet.header.sequence_number;
+                self.buffer.insert(seq, packet);
+                match self.filled.side(seq) {
+                    None => self.filled = Span(seq, seq.wrapping_add(1)),
+                    Some(Less) => self.filled.0 = seq,
+                    Some(Greater) => self.filled.1 = seq.wrapping_add(1),
+                    Some(Equal) => {}
+                }
+                self.purge_consumed();
+                while !self.filled.empty() && (self.too_old() || self.count() > self.max_late) {
+                    if self.active.empty() {
+                        self.active = self.filled;
+                    }
+                    if !self.active.empty() && self.active.0 == self.filled.0 {
+                        if self.build(true) {
+                            continue;
+                        }
+                        self.dropped += 1;
+                        self.active.0 = self.active.0.wrapping_add(1);
+                    }
+                    self.skip_head();
+                }
+            }
+            fn count(&self) -> u16 {
+                let n = self.filled.0.wrapping_sub(self.filled.1);
+                n.min(n.wrapping_neg())
+            }
+            fn build(&mut self, purging: bool) -> bool {
+                if self.active.empty() {
+                    self.active = self.filled;
+                }
+                if self.active.empty() {
+                    return false;
+                }
+                if self.filled.side(self.active.1) == Some(Equal) {
+                    self.active.1 = self.filled.1;
+                }
+                let seq = self.active.0;
+                let after = seq.wrapping_add(1);
+                let Some(packet) = self.buffer.get(&seq) else { return false };
+                if !purging && !self.buffer.contains_key(&after) {
+                    return false;
+                }
+                self.active.0 = after;
+                if packet.payload.is_empty() {
+                    return false;
+                }
+                self.ready.push_back(Sample {
+                    data: packet.payload.clone(),
+                    packet_timestamp: packet.header.timestamp,
+                    prev_dropped_packets: std::mem::take(&mut self.dropped),
+                    prev_padding_packets: 0,
+                });
+                if seq == self.filled.0 {
+                    self.skip_head();
+                }
+                self.purge_consumed();
+                true
             }
             pub fn pop(&mut self) -> Option<Sample> {
-                let packet = self.0.pop_front()?;
-                Some(Sample { packet_timestamp: packet.header.timestamp, data: packet.payload })
+                self.build(false);
+                self.ready.pop_front()
             }
         }
     }

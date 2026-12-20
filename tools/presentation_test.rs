@@ -8,8 +8,8 @@ mod metrics_log;
 mod queue_delay;
 #[path = "../src/pipeline/recording_stats.rs"]
 mod recording_stats;
-#[path = "../src/pipeline/repair.rs"]
-mod repair;
+#[path = "../src/pipeline/recovery.rs"]
+mod recovery;
 #[path = "../src/pipeline/xhome.rs"]
 mod xhome;
 
@@ -26,12 +26,8 @@ mod pipeline {
     pub mod clock {
         pub(crate) use crate::queue_delay;
     }
-    pub mod recovery {
-        pub fn flush() {}
-        pub(crate) use crate::repair;
-    }
     pub mod recording {
         pub(crate) use crate::recording_stats::Window;
     }
-    pub(crate) use crate::xhome;
+    pub(crate) use crate::{recovery, xhome};
 }

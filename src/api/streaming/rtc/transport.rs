@@ -299,6 +299,7 @@ impl RtcTransport {
                 let mut last_rx: Option<Instant> = None;
                 let mut lab = crate::pipeline::downlink_lab::Downlink::<CapturedDatagram>::new(lab_kbps);
                 let mut epoch: Option<Instant> = None;
+                let mut limited_to = 0;
                 while !stopped.load(Ordering::Acquire) {
                     {
                         let now = Instant::now();
@@ -312,7 +313,9 @@ impl RtcTransport {
                     // departure time, including when this thread wakes up late.
                     if let Some(start) = epoch {
                         let t = start.elapsed().as_micros() as u64;
-                        rx.limit.store(lab.active_kbps(t), Ordering::Relaxed);
+                        let limit = lab.active_kbps(t);
+                        rx.limit.store(limit, Ordering::Relaxed);
+                        crate::pipeline::recovery::limited(&mut limited_to, limit);
                         rx.elapsed_ms.store((t / 1000) as u32, Ordering::Relaxed);
                         while let Some((exit, mut packet)) = lab.pop(t) {
                             let at = start + Duration::from_micros(exit);
@@ -459,7 +462,12 @@ impl RtcTransport {
             } else {
                 self.stats.sent_bytes.fetch_add(bytes.len() as u32, Ordering::Relaxed);
                 if feedback { METRICS.twcc_sent.fetch_add(1, Ordering::Relaxed); }
-                if pli { METRICS.pli_sent.fetch_add(1, Ordering::Relaxed); }
+                if pli {
+                    METRICS.pli_sent.fetch_add(1, Ordering::Relaxed);
+                    crate::pipeline::recovery::note(
+                        crate::pipeline::recovery::Kind::PliSent, 0, bytes.len() as u32,
+                    );
+                }
             }
         }
     }

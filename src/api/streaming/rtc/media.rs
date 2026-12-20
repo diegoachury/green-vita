@@ -611,6 +611,10 @@ impl VideoReceiver {
         METRICS.twcc_delay_max_us.store(twcc_delay_max_us, Ordering::Relaxed);
 
         let snapshot = drain_metrics();
+        let lab51 = crate::pipeline::recovery::lab51::take();
+        // Here and not per picture: during a freeze there is no picture.
+        let present_open_gap_us = crate::streaming::video::metrics::present_open_gap_us(now);
+        crate::pipeline::recovery::observe_gap(present_open_gap_us);
 
         // Compute source fps and negotiated resolution before building extras.
         let source_fps = self
@@ -684,7 +688,8 @@ impl VideoReceiver {
             lab: self.quality.experiments(),
             repair,
             rec: self.rtp.recording.feed.take_stats(),
-            present_open_gap_us: crate::streaming::video::metrics::present_open_gap_us(now),
+            present_open_gap_us,
+            lab51,
             cap_advice_kbps,
             auto_observe: u64::from(self.quality.observe),
             stamp_matched: timing.matched,

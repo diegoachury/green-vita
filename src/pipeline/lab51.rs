@@ -1,0 +1,323 @@
+//! greenvita-51 Lab switches and counters. Off in every ordinary build and
+//! session: then each call is one relaxed load.
+//!
+//! The markers in ux0:data/greenvita-lab/ are read once, when a session
+//! starts, and only their existence counts:
+//! - `observe51.on`: the counters below. The two changes need it as well.
+//! - `plc51.on`: conceal lost audio. `pli51.on`: defer a PLI after damage.
+//!   With both present neither runs, so a session never mixes two changes.
+//!
+//! Counters never lock and never touch the disk.
+use std::path::Path;
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::*};
+
+const DIR: &str = "ux0:data/greenvita-lab";
+
+const OBSERVE: u8 = 1;
+const PLC: u8 = 2;
+const PLI: u8 = 4;
+static FLAGS: AtomicU8 = AtomicU8::new(0);
+
+const KNOWN: u8 = 1;
+const DIRECT: u8 = 2;
+const MENU: u8 = 4;
+/// What the shell shows now; 0 until it says so in this session.
+static ROUTE: AtomicU8 = AtomicU8::new(0);
+
+/// Every counter once, with its CSV name, in CSV order.
+macro_rules! keys {
+    ($($key:ident $name:literal,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum Key { $($key,)* }
+        const NAMES: &[&str] = &[$($name,)*];
+        static COUNTS: [AtomicU64; NAMES.len()] = [const { AtomicU64::new(0) }; NAMES.len()];
+    };
+}
+keys! {
+    RouteToSdl "route_to_sdl",
+    RouteToDirect "route_to_direct",
+    MenuEnter "menu_enter",
+    MenuExit "menu_exit",
+    // Presentations whose age came from a real arrival time. With 0 here the
+    // row's shown_age_us is missing, not zero.
+    AgeValid "age_valid",
+    WorkerWaitMaxUs "worker_wait_max_us",
+    TraceMissed "trace_missed",
+    TraceTrimmed "trace_trimmed",
+    AudioLost "audio_lost",
+    AudioLate "audio_late",
+    AudioLocalDrop "audio_local_drop",
+    AudioEmpty "audio_empty",
+    AudioClear "audio_clear",
+    AudioLostMs "audio_lost_ms",
+    AudioPlcMs "audio_plc_ms",
+    AudioHoldMaxUs "audio_hold_max_us",
+    AudioAmbiguous "audio_ambiguous",
+    VideoGapAmbiguous "video_gap_ambiguous",
+    DamageEpisodes "damage_episodes",
+    DamageBursts "damage_bursts",
+    DamageRunMax "damage_run_max",
+    PliDeferred "pli_deferred",
+    PliDelayMaxUs "pli_delay_max_us",
+}
+
+/// CSV columns added after the 187 of 0.5.50.
+pub(crate) const COLUMNS: usize = 5 + NAMES.len();
+
+/// Starts a session: clean counters, unknown route, markers read again.
+/// `allowed` is the Lab build together with the xHome observation setting.
+pub(crate) fn start(allowed: bool) {
+    start_in(Path::new(DIR), allowed);
+}
+
+fn start_in(dir: &Path, allowed: bool) {
+    FLAGS.store(0, Release);
+    for count in &COUNTS {
+        count.store(0, Relaxed);
+    }
+    ROUTE.store(0, Relaxed);
+    let on = |name: &str| dir.join(name).try_exists().unwrap_or(false);
+    if !allowed || !on("observe51.on") {
+        return;
+    }
+    let flags = match (on("plc51.on"), on("pli51.on")) {
+        (true, false) => OBSERVE | PLC,
+        (false, true) => OBSERVE | PLI,
+        (true, true) => {
+            eprintln!("lab51: plc51.on and pli51.on are exclusive; both stay off");
+            OBSERVE
+        }
+        (false, false) => OBSERVE,
+    };
+    FLAGS.store(flags, Release);
+}
+
+#[inline]
+fn has(flag: u8) -> bool {
+    FLAGS.load(Relaxed) & flag != 0
+}
+#[inline]
+pub(crate) fn enabled() -> bool {
+    has(OBSERVE)
+}
+#[inline]
+pub(crate) fn plc() -> bool {
+    has(PLC)
+}
+#[inline]
+pub(crate) fn defer_pli() -> bool {
+    has(PLI)
+}
+
+/// Adds to a per-window count.
+#[inline]
+pub(crate) fn add(key: Key, n: u64) {
+    if enabled() {
+        COUNTS[key as usize].fetch_add(n, Relaxed);
+    }
+}
+
+/// Raises a per-window maximum.
+#[inline]
+pub(crate) fn max(key: Key, value: u64) {
+    if enabled() {
+        COUNTS[key as usize].fetch_max(value, Relaxed);
+    }
+}
+
+/// What is on screen now. `direct`: the decoder publishes the picture itself,
+/// not SDL. Transitions are counted by the caller, with the `Route*` and
+/// `Menu*` keys.
+#[inline]
+pub(crate) fn route(direct: bool, menu: bool) {
+    if enabled() {
+        let state = KNOWN | if direct { DIRECT } else { 0 } | if menu { MENU } else { 0 };
+        ROUTE.store(state, Relaxed);
+    }
+}
+
+/// One CSV window. The default is a window that observed nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Window {
+    observe: bool,
+    plc: bool,
+    pli: bool,
+    /// None until the shell reports it: written as -1.
+    direct: Option<bool>,
+    menu: Option<bool>,
+    counts: [u64; NAMES.len()],
+}
+
+/// Takes the window's counts and leaves them at zero. Called once per CSV row,
+/// so every increment lands in exactly one row.
+pub(crate) fn take() -> Window {
+    let flags = FLAGS.load(Acquire);
+    if flags & OBSERVE == 0 {
+        return Window::default();
+    }
+    let route = ROUTE.load(Relaxed);
+    let state = |bit: u8| (route & KNOWN != 0).then_some(route & bit != 0);
+    Window {
+        observe: true,
+        plc: flags & PLC != 0,
+        pli: flags & PLI != 0,
+        direct: state(DIRECT),
+        menu: state(MENU),
+        counts: std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed)),
+    }
+}
+
+impl Window {
+    /// Name and value of each added column, in CSV order.
+    pub(crate) fn columns(&self) -> [(&'static str, i64); COLUMNS] {
+        let state = |s: Option<bool>| s.map_or(-1, i64::from);
+        std::array::from_fn(|i| match i {
+            0 => ("observe51", i64::from(self.observe)),
+            1 => ("plc51", i64::from(self.plc)),
+            2 => ("pli51", i64::from(self.pli)),
+            3 => ("direct51", state(self.direct)),
+            4 => ("menu51", state(self.menu)),
+            _ => (NAMES[i - 5], self.counts[i - 5] as i64),
+        })
+    }
+}
+
+/// The flags and counters are global: every test that starts a session takes this.
+#[cfg(test)]
+pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Sets the switches without the markers, for tests of the modules that use them.
+#[cfg(test)]
+pub(crate) fn force(observe: bool, plc: bool, pli: bool) {
+    start(false);
+    let bit = |on: bool, flag: u8| if on { flag } else { 0 };
+    FLAGS.store(bit(observe, OBSERVE) | bit(plc, PLC) | bit(pli, PLI), Release);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Markers(std::path::PathBuf);
+    impl Markers {
+        fn new(test: &str, names: &[&str]) -> Self {
+            let dir = std::env::temp_dir().join(format!("lab51-{}-{test}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in names {
+                std::fs::write(dir.join(name), "").unwrap();
+            }
+            Self(dir)
+        }
+    }
+    impl Drop for Markers {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn lock() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    fn value(window: &Window, name: &str) -> i64 {
+        window.columns().iter().find(|(n, _)| *n == name).unwrap().1
+    }
+
+    #[test]
+    fn markers_decide_and_the_two_changes_exclude_each_other() {
+        let _lock = lock();
+        let (o, c, i) = ("observe51.on", "plc51.on", "pli51.on");
+        for (n, (names, expected)) in [
+            (vec![], (false, false, false)),
+            (vec![c], (false, false, false)),
+            (vec![i], (false, false, false)),
+            (vec![c, i], (false, false, false)),
+            (vec![o], (true, false, false)),
+            (vec![o, c], (true, true, false)),
+            (vec![o, i], (true, false, true)),
+            (vec![o, c, i], (true, false, false)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = Markers::new(&format!("markers{n}"), &names);
+            start_in(&dir.0, true);
+            assert_eq!((enabled(), plc(), defer_pli()), expected, "{names:?}");
+            // Not Lab, or not an observed xHome session: markers mean nothing.
+            start_in(&dir.0, false);
+            assert_eq!((enabled(), plc(), defer_pli()), (false, false, false), "{names:?}");
+        }
+        start_in(Path::new("/nonexistent/lab51"), true);
+        assert!(!enabled());
+    }
+
+    #[test]
+    fn markers_are_read_only_at_the_start() {
+        let _lock = lock();
+        let dir = Markers::new("start-only", &["observe51.on"]);
+        start_in(&dir.0, true);
+        std::fs::write(dir.0.join("plc51.on"), "").unwrap();
+        std::fs::remove_file(dir.0.join("observe51.on")).unwrap();
+        assert!(enabled() && !plc());
+        start_in(&dir.0, true);
+        assert!(!enabled() && !plc());
+    }
+
+    #[test]
+    fn off_records_nothing() {
+        let _lock = lock();
+        force(false, false, false);
+        add(Key::AudioLost, 3);
+        max(Key::PliDelayMaxUs, 9);
+        route(true, true);
+        assert!(COUNTS.iter().all(|n| n.load(Relaxed) == 0));
+        assert_eq!(ROUTE.load(Relaxed), 0);
+        assert_eq!(take(), Window::default());
+    }
+
+    #[test]
+    fn each_window_is_taken_once_and_sessions_start_clean() {
+        let _lock = lock();
+        force(true, false, false);
+        assert_eq!((value(&take(), "direct51"), value(&take(), "menu51")), (-1, -1));
+        add(Key::RouteToSdl, 1);
+        add(Key::AudioLost, 2);
+        add(Key::AudioLost, 3);
+        max(Key::DamageRunMax, 4);
+        max(Key::DamageRunMax, 2);
+        route(false, true);
+        let window = take();
+        for (name, expected) in [
+            ("observe51", 1), ("plc51", 0), ("pli51", 0), ("direct51", 0), ("menu51", 1),
+            ("route_to_sdl", 1), ("audio_lost", 5), ("damage_run_max", 4), ("audio_late", 0),
+        ] {
+            assert_eq!(value(&window, name), expected, "{name}");
+        }
+        // Counts restart; the state on screen stays.
+        let next = take();
+        assert_eq!((value(&next, "audio_lost"), value(&next, "damage_run_max")), (0, 0));
+        assert_eq!((value(&next, "direct51"), value(&next, "menu51")), (0, 1));
+        add(Key::PliDeferred, 7);
+        force(true, false, false);
+        let fresh = take();
+        assert_eq!((value(&fresh, "pli_deferred"), value(&fresh, "menu51")), (0, -1));
+        force(false, false, false);
+    }
+
+    #[test]
+    fn concurrent_increments_land_in_exactly_one_window() {
+        let _lock = lock();
+        force(true, false, false);
+        let mut total = 0;
+        std::thread::scope(|s| {
+            let workers: Vec<_> = (0..4)
+                .map(|_| s.spawn(|| (0..50_000).for_each(|_| add(Key::AgeValid, 1))))
+                .collect();
+            while !workers.iter().all(|w| w.is_finished()) {
+                total += value(&take(), "age_valid");
+            }
+        });
+        total += value(&take(), "age_valid");
+        assert_eq!(total, 200_000);
+        force(false, false, false);
+    }
+}

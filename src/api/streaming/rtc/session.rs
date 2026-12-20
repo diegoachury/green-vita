@@ -123,6 +123,9 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         config: RtcSessionConfig,
         direct_output: Arc<DirectVideoOutput>,
     ) -> Result<Self> {
+        // First, so that whatever is built below sees this session's switches.
+        let lab = option_env!("XHOME_LAB") == Some("1") && config.quality.observe;
+        crate::pipeline::recovery::lab51::start(lab);
         let mut video = VideoReceiver::new(config.decoder, direct_output, config.quality, transport.stats.clone())?;
         if config.quality.idr_admission {
             video.decoder.enable_xhome_idr_admission();
@@ -132,8 +135,8 @@ impl<B: RtcSessionBackend> RtcSession<B> {
         crate::streaming::video::metrics::reset_session_metrics();
         // Initialize the RAM-buffered metrics CSV log for this session.
         // It outlives the session so the flush at end sees all rows.
-        crate::streaming::video::metrics::init_csv_log();
-        crate::pipeline::recovery::start(option_env!("XHOME_LAB") == Some("1") && config.quality.observe);
+        let epoch = crate::streaming::video::metrics::init_csv_log();
+        crate::pipeline::recovery::start_at(lab, epoch);
         // Perf-plan stage 0 probe: log the clocks the app is really running
         // at while streaming (the 444 MHz profile is currently compiled out).
         #[cfg(target_os = "vita")]
@@ -261,6 +264,7 @@ impl<B: RtcSessionBackend> RtcSession<B> {
             // 300 ms) skip the 2 s storm cooldown like a freeze's do.
             KEYFRAME_URGENT.store(true, Ordering::Relaxed);
         }
+        self.video.rtp.poll_damage_ask(&mut keyframe_requested, now);
         let connected = self.connection_state == RTCPeerConnectionState::Connected;
         let retry = self.keyframe_retry.poll(now, self.video.rtp.recovery_open(), connected);
         self.request_keyframe(keyframe_requested, retry, now);

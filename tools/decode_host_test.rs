@@ -311,3 +311,106 @@ fn an_idr_without_a_texture_is_reported() {
     assert_eq!(decoded(), "");
     assert_eq!(w.take_lost_idr(), Some(40));
 }
+
+// ---- greenvita-51 trace --------------------------------------------------------
+/// The trace as rows of (event, rtp, value). Empty when it is off.
+fn traced() -> Vec<(String, u32, u32)> {
+    // `flush` writes to the relative path ux0:data/greenvita-lab.
+    let path = "ux0:data/greenvita-lab/recovery.csv";
+    std::fs::create_dir_all("ux0:data/greenvita-lab").unwrap();
+    let _ = std::fs::remove_file(path);
+    recovery::flush();
+    let csv = std::fs::read_to_string(path).unwrap_or_default();
+    (csv.lines().skip(1).filter(|l| !l.starts_with("//")))
+        .map(|l| {
+            let f: Vec<_> = l.split(',').collect();
+            (f[1].to_owned(), f[2].parse().unwrap(), f[3].parse().unwrap())
+        })
+        .collect()
+}
+fn counter(name: &str) -> i64 {
+    let window = recovery::lab51::take();
+    window.columns().iter().find(|c| c.0 == name).unwrap().1
+}
+
+/// Same deliveries, order and game counters with the trace off, as the history
+/// and as episodes: lost IDR, full queue, both routes, no texture, resync.
+#[test]
+fn the_trace_changes_no_delivery() {
+    let _lock = recovery::lab51::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let run = |trace: bool, observe: bool, presents: bool| {
+        recovery::lab51::force(observe, false, false);
+        shell::direct_present::DECODER_PRESENTS.store(presents, SeqCst);
+        recovery::start_at(trace, Instant::now());
+        let out = std::sync::Arc::new(DirectVideoOutput::default());
+        let w = worker(true, &out);
+        lose_an_idr(&w);
+        let mut taken = vec![w.submit_access_unit(20, vec![b'Y', 60, 0], Some(16_667), true)];
+        std::thread::sleep(Duration::from_millis(10));
+        for i in 0..12 {
+            taken.push(w.submit_access_unit(21 + i, vec![b'a' + i as u8, 0, 0], Some(16_667), false));
+        }
+        settle();
+        settle();
+        w.begin_resync();
+        out.no_target.store(true, SeqCst);
+        taken.push(w.submit_access_unit(40, vec![b'N', 0, 0], Some(16_667), true));
+        settle();
+        out.no_target.store(false, SeqCst);
+        taken.push(w.submit_access_unit(41, vec![b'E', 0, 1], Some(16_667), true));
+        settle();
+        let lost = w.take_lost_idr();
+        let m = metrics::drain_metrics();
+        let counts = [m.decoded, m.skipped, m.queue_full, m.au_orphaned, m.au_superseded, m.resyncs, m.au_scratch];
+        (decoded(), taken, lost, counts, traced().len())
+    };
+    for presents in [true, false] {
+        let off = run(false, false, presents);
+        let history = run(true, false, presents);
+        let episodes = run(true, true, presents);
+        assert!(off.1.contains(&false), "the queue did fill up");
+        assert_eq!((&off.0, &off.1, &off.2, &off.3), (&history.0, &history.1, &history.2, &history.3));
+        assert_eq!((&off.0, &off.1, &off.2, &off.3), (&episodes.0, &episodes.1, &episodes.2, &episodes.3));
+        assert!(off.4 == 0 && history.4 > 0 && episodes.4 > history.4);
+    }
+    recovery::lab51::force(false, false, false);
+    shell::direct_present::DECODER_PRESENTS.store(false, SeqCst);
+}
+
+#[test]
+fn the_trace_follows_an_idr_and_its_queue_on_both_routes() {
+    let _lock = recovery::lab51::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for direct in [true, false] {
+        recovery::lab51::force(true, false, false);
+        shell::direct_present::DECODER_PRESENTS.store(direct, SeqCst);
+        recovery::start_at(true, Instant::now());
+        let w = worker(true, &Default::default());
+        assert!(w.submit_access_unit(10, vec![b'X', 40, 0], Some(16_667), true));
+        std::thread::sleep(Duration::from_millis(10));
+        for rtp in 11..14 {
+            assert!(w.submit_access_unit(rtp, vec![b'p', 0, 0], Some(16_667), false));
+        }
+        settle();
+        if !direct {
+            let published = w.latest_result.lock().unwrap().take().unwrap().unwrap().published_at;
+            recovery::sdl_shown(published);
+        }
+        assert_eq!(counter("age_valid"), if direct { 4 } else { 0 });
+        let rows = traced();
+        let of = |kind: &str| -> Vec<_> {
+            rows.iter().filter(|r| r.0 == kind).map(|r| (r.1, r.2)).collect()
+        };
+        assert_eq!(of("Dequeued").len(), 4);
+        // Queued behind a 40 ms call for about 30 ms.
+        assert!(of("Dequeued")[1].1 >= 20_000, "{rows:?}");
+        assert_eq!(of("Backlog")[0], (11, 2));
+        assert_eq!(of("IdDecoded").len(), 1);
+        let shown = of("IdShown");
+        assert!(shown.len() == 1 && shown[0].0 == 10 && shown[0].1 >= 40_000, "{rows:?}");
+        assert!(!of("Wait").is_empty(), "{rows:?}");
+        assert_eq!(of("Shown").len(), if direct { 4 } else { 0 });
+        assert_eq!(of("SdlShown").len(), usize::from(!direct));
+    }
+    recovery::lab51::force(false, false, false);
+    shell::direct_present::DECODER_PRESENTS.store(false, SeqCst);
+}

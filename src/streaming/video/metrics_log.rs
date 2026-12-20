@@ -10,6 +10,7 @@
 //! During the session, zero touches ux0:.
 
 use super::metrics::{MetricsSnapshot, drain_metrics, reset_session_metrics};
+use crate::pipeline::recovery::lab51;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -59,6 +60,8 @@ pub(crate) struct RowExtras {
     pub(crate) twcc_interval_ms: u64,
     /// Length of this sample.
     pub(crate) sample_ms: u64,
+    /// greenvita-51 switches and counters of this sample.
+    pub(crate) lab51: lab51::Window,
 }
 
 const MAX_ROWS: usize = 20_000;
@@ -169,7 +172,7 @@ pub(crate) struct MetricsCsvLog {
     /// Counter for rows that were dropped due to capacity limit.
     dropped_rows: usize,
     /// Session start time, for timestamp computation.
-    started_at: std::time::Instant,
+    pub(super) started_at: std::time::Instant,
 }
 
 impl MetricsCsvLog {
@@ -251,15 +254,17 @@ impl MetricsCsvLog {
     }
 }
 
-/// Number of CSV columns.
-pub(crate) const COLUMNS: usize = 187;
+/// CSV columns up to 0.5.50. Their names and places never change.
+const BASE_COLUMNS: usize = 187;
+/// Number of CSV columns: the greenvita-51 ones come last.
+pub(crate) const COLUMNS: usize = BASE_COLUMNS + lab51::COLUMNS;
 
 /// The CSV columns of one row, name next to value: the header, the row
 /// writer and the tests all come from this one list, so names and values
 /// cannot drift apart. Add a metric's column here (scripts read by name).
 /// `elapsed` is the monotonic time since the session started: t_s and
 /// session_elapsed_ms are the same reading in seconds and milliseconds.
-fn columns(elapsed: Duration, s: &MetricsSnapshot, x: &RowExtras) -> [(&'static str, i64); COLUMNS] {
+fn columns(elapsed: Duration, s: &MetricsSnapshot, x: &RowExtras) -> [(&'static str, i64); BASE_COLUMNS] {
     [
         ("t_s", elapsed.as_secs() as i64),
         ("rtp_assembly_sum_us", s.rtp_assembly_sum_us as i64),
@@ -456,6 +461,7 @@ fn columns(elapsed: Duration, s: &MetricsSnapshot, x: &RowExtras) -> [(&'static 
 pub(crate) fn header() -> String {
     columns(Duration::ZERO, &MetricsSnapshot::default(), &RowExtras::default())
         .iter()
+        .chain(&lab51::Window::default().columns())
         .map(|(name, _)| *name)
         .collect::<Vec<_>>()
         .join(",")
@@ -464,6 +470,7 @@ pub(crate) fn header() -> String {
 fn row(elapsed: Duration, snapshot: &MetricsSnapshot, extras: &RowExtras) -> String {
     columns(elapsed, snapshot, extras)
         .iter()
+        .chain(&extras.lab51.columns())
         .map(|(_, value)| value.to_string())
         .collect::<Vec<_>>()
         .join(",")
@@ -479,7 +486,7 @@ mod tests {
         assert_eq!(header.split(',').count(), COLUMNS);
         assert_eq!(row.split(',').count(), COLUMNS);
         assert!(header.starts_with("t_s,"));
-        assert!(header.ends_with(",requested_cap_kbps,auto_next_cap_kbps,auto_pressure,auto_local,xhome_preset,session_elapsed_ms,rx_kbps,tx_kbps,twcc_interval_ms,sample_ms"));
+        assert!(header[..header.find(",observe51,").unwrap()].ends_with(",requested_cap_kbps,auto_next_cap_kbps,auto_pressure,auto_local,xhome_preset,session_elapsed_ms,rx_kbps,tx_kbps,twcc_interval_ms,sample_ms"));
         // The 181 columns from before these six keep their places.
         assert_eq!(header.split(',').position(|name| name == "auto_local"), Some(180));
     }
