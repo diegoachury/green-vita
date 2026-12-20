@@ -256,7 +256,7 @@ impl SettingsRow {
                 };
                 (
                     egui::RichText::new(format!("xHome    <  {}  >{limit}  ·  TWCC {feedback}", preset.name()))
-                        .color(theme.accent).strong(),
+                        .size(19.0).color(theme.text_bright).strong(),
                     None,
                     Some(note),
                 )
