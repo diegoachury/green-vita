@@ -42,6 +42,7 @@ pub(super) enum StallEvent {
 pub(crate) struct StreamingSession {
     pub(crate) paused: bool,
     pub(crate) bar_hidden: bool,
+    pub(crate) feedback: crate::pipeline::dashboard::Feedback,
     pub(crate) recording: crate::pipeline::recording::Recording,
     pub(crate) status: String,
     pub(crate) hint_started_at: Instant,
@@ -88,6 +89,7 @@ impl StreamingSession {
         Ok(Self {
             paused: false,
             bar_hidden:false,
+            feedback: Default::default(),
             recording,
             status: "Starting streaming backend".to_owned(),
             hint_started_at: Instant::now(),
@@ -122,6 +124,25 @@ impl StreamingSession {
 
     pub(crate) fn video_size(&self) -> Option<(u32, u32)> {
         self.stream_video_size
+    }
+
+    pub(crate) fn capture_bar(&self, settings: &Settings) -> crate::streaming::video::bar::Bar {
+        let shot = self.direct_video_output().shot.state();
+        let hidden = self.bar_hidden && !self.recording.active() && shot != 1;
+        let enabled = settings.stream_debug_mode != crate::settings::StreamDebugMode::Off;
+        let bar = crate::streaming::video::bar::Bar::new(
+            &self.status, enabled, self.recording.badge(),
+            if shot == 1 || self.feedback.photo().is_some() { shot } else { 0 },
+            hidden,
+        );
+        // The direct HUD uses Hack. Its glyph set does not cover CJK or Arabic.
+        use crate::Locale::*;
+        let locale = match settings.locale {
+            JaJp | KoKr | ZhCn | ZhTw | ArSa => EnUs,
+            other => other,
+        };
+        let i18n = crate::i18n::I18n::new(locale);
+        bar.feedback(self.recording.seconds_left(), &self.feedback, |key| i18n.text(key))
     }
 
     pub(crate) fn direct_video_output(&self) -> Arc<DirectVideoOutput> {

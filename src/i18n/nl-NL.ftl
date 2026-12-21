@@ -93,10 +93,10 @@ error-class-dns = Kon het serveradres niet oplossen — controleer de wifi-verbi
 error-class-network = Netwerkverbinding mislukt — controleer de wifi-verbinding
 
 paused-reconnect = Stream opnieuw verbinden
-paused-record = Spel en geluid opnemen · MKV
+paused-record = Spel en geluid opnemen · MKV · 30 s
 paused-record-stop = Opname stoppen
 paused-record-saving = Opname opslaan...
-paused-record-saved = Opname opgeslagen
+paused-record-saved = Video opgeslagen in galerij
 paused-record-error = Opname onderbroken
 stalled-banner = Stream vastgelopen door inactiviteit — de console stuurt geen video meer. ‘Terug naar het spel’ kan hem herstellen; kies anders ‘Stream opnieuw verbinden’.
 paused-xbox-guide = Xbox-gids
@@ -136,6 +136,9 @@ settings-latency-test-sub = Toont een knipperend vierkant en een stopwatch om de
 settings-section-about = Over
 
 gallery-title = Galerij
+capture-photo-saved = Schermafbeelding opgeslagen in galerij
+capture-video-saved = Video opgeslagen in galerij
+capture-photo-failed = Opslaan van schermafbeelding mislukt
 gallery-sub = Foto’s en video’s van je spel
 gallery-all = Alles
 gallery-photos = Foto’s

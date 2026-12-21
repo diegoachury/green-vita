@@ -35,7 +35,7 @@ const ARMED: u8 = 1;
 const WRITING: u8 = 2;
 const SAVING: u8 = 3;
 const SAVED: u8 = 4;
-const PAUSED: u8 = 6;
+const CLIP_LIMIT: Duration = Duration::from_secs(30);
 const FAILED: u8 = 5;
 const STORAGE_LOW: u8 = 1;
 const STORAGE_QUERY: u8 = 2;
@@ -95,7 +95,6 @@ enum Track {
     Audio,
 }
 struct Packet {
-    resume: bool,
     track: Track,
     ts: u32,
     at: Instant,
@@ -108,7 +107,6 @@ struct Shared {
     state: AtomicU8,
     queued: AtomicUsize,
     request_idr: AtomicBool,
-    resumed_at: Mutex<Option<Instant>>,
     tx: Mutex<Option<SyncSender<Packet>>>,
     stats: stats::Stats,
 }
@@ -139,7 +137,6 @@ impl Feed {
             let video = matches!(track, Track::Video(_));
             let at = Instant::now();
             let sent = tx.try_send(Packet {
-                resume: self.0.state.load(Acquire) == ARMED,
                 track,
                 ts,
                 at,
@@ -366,6 +363,7 @@ fn newer(ts: u32, than: u32) -> bool {
 pub(crate) struct Recording {
     pub(crate) feed: Feed,
     writer: Option<JoinHandle<()>>,
+    started: Option<Instant>,
 }
 impl Recording {
     pub(crate) fn update_status(&self, status: &str) {
@@ -375,11 +373,10 @@ impl Recording {
         }
     }
     pub(crate) fn active(&self) -> bool {
-        matches!(self.feed.0.state.load(Acquire), ARMED | WRITING | PAUSED)
+        matches!(self.feed.0.state.load(Acquire), ARMED | WRITING)
     }
     pub(crate) fn badge(&self) -> &'static str {
         match self.feed.0.state.load(Acquire) {
-            PAUSED => "PAUSE",
             ARMED => "REC ...",
             WRITING => "REC",
             SAVING => "SAVE ...",
@@ -396,28 +393,21 @@ impl Recording {
     }
     pub(crate) fn label(&self) -> &'static str {
         match self.feed.0.state.load(Acquire) {
-            ARMED | WRITING | PAUSED => "paused-record-stop",
+            ARMED | WRITING => "paused-record-stop",
             SAVING => "paused-record-saving",
             SAVED => "paused-record-saved",
             FAILED => "paused-record-error",
             _ => "paused-record",
         }
     }
-    pub(crate) fn pause(&self) {
-        let shared = &self.feed.0;
-        if shared
-            .state
-            .compare_exchange(WRITING, PAUSED, AcqRel, Acquire)
-            .is_err()
-            && shared.state.load(Acquire) == PAUSED
-        {
-            shared.stats.paused();
-            *shared.resumed_at.lock().unwrap() = Some(Instant::now());
-            shared.request_idr.store(true, Release);
-            let _ = shared
-                .state
-                .compare_exchange(PAUSED, ARMED, AcqRel, Acquire);
-        }
+    pub(crate) fn seconds_left(&self) -> Option<u64> {
+        self.active().then(|| {
+            let elapsed = self.started.map_or(0, |at| at.elapsed().as_secs());
+            CLIP_LIMIT.as_secs().saturating_sub(elapsed)
+        })
+    }
+    pub(crate) fn saved(&self) -> bool {
+        self.feed.0.state.load(Acquire) == SAVED
     }
     pub(crate) fn toggle(&mut self) {
         if self.active() {
@@ -433,7 +423,8 @@ impl Recording {
     fn start(&mut self, dir: PathBuf) {
         let shared = self.feed.0.clone();
         let (tx, rx) = mpsc::sync_channel(QUEUE_PACKETS);
-        *shared.resumed_at.lock().unwrap() = None;
+        let start = Instant::now();
+        self.started = Some(start);
         shared.failure.store(0, Relaxed);
         shared.queued.store(0, Relaxed);
         shared.stats.start();
@@ -444,7 +435,7 @@ impl Recording {
             .name("mkv-writer".into())
             .stack_size(256 * 1024)
             .spawn(move || {
-                let result = write_session(&dir, &shared, rx);
+                let result = write_session(&dir, &shared, rx, start + CLIP_LIMIT);
                 if let Err(err) = &result {
                     let _ = shared.failure.compare_exchange(0, IO, AcqRel, Acquire);
                     eprintln!("Recording stopped: {err}");
@@ -469,11 +460,7 @@ impl Recording {
         }
     }
     pub(crate) fn stop(&self) {
-        let mut tx = self.feed.0.tx.lock().unwrap();
-        if self.active() {
-            self.feed.0.state.store(SAVING, Release);
-        }
-        tx.take();
+        seal(&self.feed.0);
     }
     fn close(&mut self) {
         self.stop();
@@ -532,11 +519,11 @@ fn check_space(shared: &Shared) -> io::Result<()> {
     require_space(shared, Some(u64::MAX))
 }
 
-pub(crate) fn picture_file() -> io::Result<File> {
+pub(crate) fn picture_file() -> io::Result<(File, PathBuf)> {
     check_space(&Shared::default())?;
     output(Path::new(DIRECTORY), "png")
 }
-fn output(dir: &Path, ext: &str) -> io::Result<File> {
+fn output(dir: &Path, ext: &str) -> io::Result<(File, PathBuf)> {
     fs::create_dir_all(dir)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -544,9 +531,9 @@ fn output(dir: &Path, ext: &str) -> io::Result<File> {
         .as_millis();
     for n in 0..100 {
         let path = dir.join(format!("{}-{stamp}-{n:02}.{ext}", identity::NAME));
-        match OpenOptions::new().write(true).create_new(true).open(path) {
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            other => return other,
+            other => return other.map(|file| (file, path)),
         }
     }
     Err(io::Error::other("No free recording name"))
@@ -592,7 +579,7 @@ struct Part {
 }
 impl Part {
     fn new(dir: &Path, h: Headers, at: Instant, ts: u32) -> io::Result<Self> {
-        let out = BufWriter::with_capacity(64 * 1024, output(dir, "mkv")?);
+        let out = BufWriter::with_capacity(64 * 1024, output(dir, "mkv")?.0);
         Ok(Self {
             mux: Mkv::new(out, h.size.0, h.size.1, &h.sps, &h.pps)?,
             headers: h,
@@ -631,42 +618,43 @@ impl Part {
     }
 }
 
-// A pause can straddle the old deadline. Give the sender a full IDR
-// timeout from the last resume, even if no packet has arrived yet.
-fn media_wait(shared: &Shared, last_packet: Instant, now: Instant) -> Duration {
-    let timeout = Duration::from_secs(12);
-    if shared.state.load(Acquire) == PAUSED {
-        return timeout;
+// Stop even if the UI is suspended or no new media comes in. Packets queued
+// before the deadline can still be flushed by the writer, never by RTC.
+fn seal(shared: &Shared) {
+    let mut tx = shared.tx.lock().unwrap();
+    if matches!(shared.state.load(Acquire), ARMED | WRITING) {
+        shared.state.store(SAVING, Release);
     }
-    let resumed = *shared.resumed_at.lock().unwrap();
-    let latest = last_packet.max(resumed.unwrap_or(last_packet));
-    timeout.saturating_sub(now.saturating_duration_since(latest))
+    tx.take();
 }
 
-fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Result<()> {
+fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>, deadline: Instant) -> io::Result<()> {
     check_space(shared)?;
     let mut part: Option<Part> = None;
     let mut next_check = Instant::now() + Duration::from_secs(2);
     let mut last_packet = Instant::now();
-    let mut wait = Duration::from_secs(12);
     let mut working: Option<Instant> = None;
     loop {
         if let Some(since) = working.take() {
             shared.stats.written(since.elapsed());
         }
+        let now = Instant::now();
+        if now >= deadline {
+            seal(shared);
+        }
+        let wait = deadline.min(last_packet + Duration::from_secs(12)).saturating_duration_since(now);
         let p = match rx.recv_timeout(wait) {
-            Ok(p) => p,
+            Ok(p) if p.at < deadline => p,
+            Ok(_) => { seal(shared); break; }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                wait = media_wait(shared, last_packet, Instant::now());
-                if wait.is_zero() {
-                    break;
+                if Instant::now() >= deadline {
+                    seal(shared);
                 }
-                continue;
+                break;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
         last_packet = Instant::now();
-        wait = Duration::from_secs(12);
         shared.queued.fetch_sub(p.bytes.len(), Relaxed);
         shared.stats.dequeued(last_packet.saturating_duration_since(p.at));
         working = Some(last_packet);
@@ -683,15 +671,6 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
             }
             if part.is_none() {
                 part = Some(Part::new(dir, h.clone(), p.at, p.ts)?);
-            } else if p.resume {
-                // A resumed recording starts at an independent picture. Remove
-                // the paused time from both tracks, preserving packet order.
-                let f = part.as_mut().unwrap();
-                let next =
-                    (f.video.current() + 17).max(f.audio.as_ref().map_or(0, |c| c.current() + 20));
-                f.video = Clock::new(p.ts, next, 90000);
-                f.at = p.at;
-                f.audio = None;
             }
         }
         let Some(f) = part.as_mut() else { continue };
@@ -705,6 +684,11 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
         match p.track {
             Track::Video(h) => {
                 if let Some(ms) = f.video.ms(p.ts) {
+                    // The source clock can advance ahead of wall time during a burst.
+                    if ms >= CLIP_LIMIT.as_millis() as u64 {
+                        seal(shared);
+                        break;
+                    }
                     f.mux.video(ms, h.is_some(), &p.bytes)?;
                     f.indicators(ms, shared)?;
                 }
@@ -718,6 +702,10 @@ fn write_session(dir: &Path, shared: &Shared, rx: Receiver<Packet>) -> io::Resul
                     )
                 });
                 if let Some(ms) = clock.ms(p.ts) {
+                    // The Xbox sends 20 ms Opus packets. Keep their end inside the clip.
+                    if ms + 20 > CLIP_LIMIT.as_millis() as u64 {
+                        continue;
+                    }
                     f.mux.audio(ms, &p.bytes)?;
                     // Use audio only when the picture is stalled. A final
                     // Opus padding packet must not create a trailing subtitle.
@@ -784,21 +772,38 @@ mod tests {
         (rec, tap)
     }
     #[test]
-    fn pause_does_not_use_up_the_keyframe_deadline() {
+    fn silent_stream_closes_at_deadline_even_with_sender_open() {
         let shared = Shared::default();
-        let start = Instant::now();
-        let secs = Duration::from_secs;
-        shared.state.store(PAUSED, Release);
-        assert_eq!(media_wait(&shared, start, start + secs(24)), secs(12));
-        *shared.resumed_at.lock().unwrap() = Some(start + secs(35));
+        let (tx, rx) = mpsc::sync_channel(1);
+        *shared.tx.lock().unwrap() = Some(tx);
         shared.state.store(ARMED, Release);
-        assert_eq!(media_wait(&shared, start, start + secs(36)), secs(11));
-        assert_eq!(media_wait(&shared, start, start + secs(47)), Duration::ZERO);
-        shared.state.store(WRITING, Release);
-        assert_eq!(
-            media_wait(&shared, start + secs(44), start + secs(47)),
-            secs(9)
-        );
+        let before = Instant::now();
+        assert!(write_session(&std::env::temp_dir(), &shared, rx, before + Duration::from_millis(30)).is_err());
+        assert!(before.elapsed() < Duration::from_secs(2));
+        assert!(shared.tx.lock().unwrap().is_none());
+        assert_eq!(shared.failure.load(Acquire), NO_MEDIA);
+    }
+    #[test]
+    #[ignore = "30 second real-time clip"]
+    fn wall_clock_auto_stop() {
+        let dir = std::env::temp_dir().join(format!("gv-realtime-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let (mut rec, mut tap) = pair();
+        let start = Instant::now();
+        rec.start(dir.clone());
+        tap.video(0, (0, 0), true, Some((1280, 720)), IDR);
+        for i in 1..=330 {
+            if !rec.active() { break; }
+            thread::sleep(Duration::from_millis(100));
+            // Keep audio live but deliberately slower than the wall clock.
+            rec.feed.audio(i * 960, &[1, 2]);
+        }
+        assert!(!rec.active());
+        rec.close();
+        assert!(rec.saved());
+        assert!((30..32).contains(&start.elapsed().as_secs()));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn space_messages() {
@@ -819,25 +824,30 @@ mod tests {
         assert_eq!(clock.ms(900), Some(25));
     }
     #[test]
-    fn pause_keeps_one_file_and_rearms_at_an_idr() {
-        let (rec, mut tap) = pair();
-        let (tx, rx) = mpsc::sync_channel(8);
-        *rec.feed.0.tx.lock().unwrap() = Some(tx);
-        rec.feed.0.state.store(ARMED, Release);
-        tap.video(1, (0, 0), true, None, IDR);
-        assert!(rx.try_recv().unwrap().resume);
-        rec.pause();
-        assert_eq!(rec.badge(), "PAUSE");
-        tap.video(2, (0, 0), true, None, IDR);
-        rec.feed.audio(3, &[1]);
-        assert!(rx.try_recv().is_err());
-        rec.pause();
-        assert!(tap.video(4, (0, 0), false, None, P));
-        tap.video(5, (0, 0), true, None, IDR);
-        let key = rx.try_recv().unwrap();
-        assert!(key.resume);
-        assert_eq!(key.ts, 5);
-        assert_eq!(rec.badge(), "REC");
+    fn source_clock_limit_closes_and_next_recording_is_a_new_file() {
+        let dir = std::env::temp_dir().join(format!("gv-limit-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let (mut rec, mut tap) = pair();
+        rec.start(dir.clone());
+        assert_eq!(rec.seconds_left(), Some(30));
+        tap.video(0, (1, 1), true, Some((1280, 720)), IDR);
+        rec.feed.audio(0, &[1]);
+        rec.feed.audio(30 * 48_000, b"afterAudioLimit");
+        tap.video(30 * 90_000, (2, 2), false, None, b"afterVideoLimit");
+        rec.writer.take().unwrap().join().unwrap();
+        assert!(rec.saved());
+        assert_eq!(rec.seconds_left(), None);
+        let path = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        let bytes = fs::read(&path).unwrap();
+        assert!(!bytes.windows(5).any(|b| b == b"after"));
+        rec.start(dir.clone());
+        tap.video(90_000 * 31, (3, 3), true, None, IDR);
+        rec.stop();
+        rec.close();
+        assert!(rec.saved());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn keyframe_and_recovery() {
@@ -982,11 +992,11 @@ mod tests {
         assert_eq!(port.frames().len(), 5);
         tap.video(12_000, (3, 3), false, None, P);
         assert!(port.frames().is_empty());
-        // Neither does what arrived during a pause or while idle.
+        // Nor does padding that arrived between recordings.
         let (rec, mut tap, port) = writing(8, 3_000);
-        rec.pause();
+        rec.feed.0.state.store(SAVING, Release);
         tap.padding(2);
-        rec.pause();
+        rec.feed.0.state.store(ARMED, Release);
         tap.video(4_500, (1, 1), true, None, IDR);
         tap.video(6_000, (3, 3), false, None, P);
         assert_eq!(port.frames().len(), 1);
@@ -1031,26 +1041,13 @@ mod tests {
         assert_eq!(port.frames().len(), 2);
     }
     #[test]
-    fn a_pause_ends_a_cut_without_counting_it() {
+    fn stopped_recording_takes_no_more_packets() {
         let (rec, mut tap, port) = writing(8, 3_000);
         tap.damaged(4_500, Some((2, 2)), Cut::Tail);
-        rec.pause();
-        tap.damaged(6_000, Some((4, 4)), Cut::Tail);
-        rec.pause();
-        assert!(tap.armed());
-        tap.video(7_500, (6, 6), false, None, P);
-        assert!(port.frames().is_empty(), "still needs an IDR");
+        rec.stop();
         tap.video(9_000, (8, 8), true, None, IDR);
         tap.video(10_500, (9, 9), false, None, P);
-        assert_eq!(port.frames().len(), 2);
-        let row = rec.feed.take_stats();
-        assert_eq!((row.cuts, row.idr_back, row.skipped), ([1, 0, 0, 0, 0], 0, 0));
-        // The frame before a pause cannot vouch for anything after it.
-        rec.pause();
-        rec.pause();
-        tap.video(10_500, (9, 9), false, None, P);
-        tap.damaged(12_000, Some((10, 10)), Cut::Tail);
-        tap.video(13_500, (12, 12), false, None, P);
+        assert!(!rec.active());
         assert!(port.frames().is_empty());
     }
     #[test]

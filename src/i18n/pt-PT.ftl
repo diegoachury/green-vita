@@ -93,10 +93,10 @@ error-class-dns = Não foi possível resolver o endereço do servidor — verifi
 error-class-network = Falha na ligação de rede — verifique a ligação Wi-Fi
 
 paused-reconnect = Reconectar a transmissão
-paused-record = Gravar jogo e áudio · MKV
+paused-record = Gravar jogo e áudio · MKV · 30 s
 paused-record-stop = Parar gravação
 paused-record-saving = A guardar a gravação...
-paused-record-saved = Gravação guardada
+paused-record-saved = Vídeo guardado na galeria
 paused-record-error = Gravação interrompida
 stalled-banner = Transmissão interrompida por inatividade — a consola deixou de enviar vídeo. «Voltar ao jogo» pode recuperá-la; caso contrário, escolhe «Reconectar a transmissão».
 paused-xbox-guide = Guia Xbox
@@ -136,6 +136,9 @@ settings-latency-test-sub = Mostra um quadrado a piscar e um cronómetro para fi
 settings-section-about = Acerca de
 
 gallery-title = Galeria
+capture-photo-saved = Captura guardada na galeria
+capture-video-saved = Vídeo guardado na galeria
+capture-photo-failed = Não foi possível guardar a captura
 gallery-sub = Fotos e vídeos das partidas
 gallery-all = Tudo
 gallery-photos = Fotos

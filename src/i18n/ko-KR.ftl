@@ -93,10 +93,10 @@ error-class-dns = 서버 주소를 확인할 수 없습니다 — Wi-Fi 연결�
 error-class-network = 네트워크 연결에 실패했습니다 — Wi-Fi 연결을 확인해 주세요
 
 paused-reconnect = 스트림 다시 연결
-paused-record = 게임과 소리 녹화 · MKV
+paused-record = 게임과 소리 녹화 · MKV · 30 s
 paused-record-stop = 녹화 중지
 paused-record-saving = 녹화 저장 중...
-paused-record-saved = 녹화 저장됨
+paused-record-saved = 동영상을 갤러리에 저장했습니다
 paused-record-error = 녹화 중단됨
 stalled-banner = 대기 중 스트림이 멈췄습니다 — 콘솔이 영상 전송을 중지했습니다. '게임으로 돌아가기'로 복구될 수 있으며, 안 되면 '스트림 다시 연결'을 선택하세요.
 paused-xbox-guide = Xbox 가이드
@@ -136,6 +136,9 @@ settings-latency-test-sub = TV 옆에서 Vita를 촬영해 지연을 측정할 �
 settings-section-about = 정보
 
 gallery-title = 갤러리
+capture-photo-saved = 스크린샷을 갤러리에 저장했습니다
+capture-video-saved = 동영상을 갤러리에 저장했습니다
+capture-photo-failed = 스크린샷 저장 실패
 gallery-sub = 게임 사진 및 동영상
 gallery-all = 전체
 gallery-photos = 사진

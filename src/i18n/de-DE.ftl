@@ -93,10 +93,10 @@ error-class-dns = Serveradresse konnte nicht aufgelöst werden — WLAN-Verbindu
 error-class-network = Netzwerkverbindung fehlgeschlagen — WLAN-Verbindung prüfen
 
 paused-reconnect = Stream neu verbinden
-paused-record = Spiel und Ton aufnehmen · MKV
+paused-record = Spiel und Ton aufnehmen · MKV · 30 s
 paused-record-stop = Aufnahme beenden
 paused-record-saving = Aufnahme wird gespeichert...
-paused-record-saved = Aufnahme gespeichert
+paused-record-saved = Video in der Galerie gespeichert
 paused-record-error = Aufnahme unterbrochen
 stalled-banner = Stream nach Inaktivität unterbrochen — die Konsole sendet kein Video mehr. „Zurück zum Spiel“ kann ihn wiederbeleben, sonst „Stream neu verbinden“ wählen.
 paused-xbox-guide = Xbox-Guide
@@ -136,6 +136,9 @@ settings-latency-test-sub = Zeigt ein blinkendes Quadrat und eine Stoppuhr, um d
 settings-section-about = Info
 
 gallery-title = Galerie
+capture-photo-saved = Screenshot in der Galerie gespeichert
+capture-video-saved = Video in der Galerie gespeichert
+capture-photo-failed = Screenshot konnte nicht gespeichert werden
 gallery-sub = Spielfotos und Videos
 gallery-all = Alle
 gallery-photos = Fotos

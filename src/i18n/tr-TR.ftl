@@ -93,10 +93,10 @@ error-class-dns = Sunucu adresi çözümlenemedi — Wi-Fi bağlantısını kont
 error-class-network = Ağ bağlantısı başarısız oldu — Wi-Fi bağlantısını kontrol edin
 
 paused-reconnect = Yayını yeniden bağla
-paused-record = Oyunu ve sesi kaydet · MKV
+paused-record = Oyunu ve sesi kaydet · MKV · 30 s
 paused-record-stop = Kaydı durdur
 paused-record-saving = Kayıt kaydediliyor...
-paused-record-saved = Kayıt kaydedildi
+paused-record-saved = Video galeriye kaydedildi
 paused-record-error = Kayıt kesildi
 stalled-banner = Hareketsizlik sırasında yayın durdu — konsol video göndermeyi bıraktı. "Oyuna dön" yayını kurtarabilir; olmazsa "Yayını yeniden bağla" seçeneğini seçin.
 paused-xbox-guide = Xbox rehberi
@@ -136,6 +136,9 @@ settings-latency-test-sub = Vita'yı TV'nin yanında çekip gecikmeyi ölçmek i
 settings-section-about = Hakkında
 
 gallery-title = Galeri
+capture-photo-saved = Ekran görüntüsü galeriye kaydedildi
+capture-video-saved = Video galeriye kaydedildi
+capture-photo-failed = Ekran görüntüsü kaydedilemedi
 gallery-sub = Oyun fotoğrafları ve videoları
 gallery-all = Tümü
 gallery-photos = Fotoğraflar

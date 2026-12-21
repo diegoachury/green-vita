@@ -119,10 +119,6 @@ impl Stats {
             self.gap_max_ms.fetch_max(u64::from(now.wrapping_sub(last)), Relaxed);
         }
     }
-    /// A pause is not a gap.
-    pub(crate) fn paused(&self) {
-        self.last_video_ms.store(0, Relaxed);
-    }
     pub(crate) fn dequeued(&self, waited: Duration) {
         self.release();
         self.wait_max_us.fetch_max(waited.as_micros() as u64, Relaxed);
@@ -162,13 +158,13 @@ mod tests {
     }
 
     #[test]
-    fn gaps_are_exact_and_a_pause_is_not_one() {
+    fn gaps_are_not_counted_across_clips() {
         let stats = Stats::default();
         stats.video(ms(0));
         stats.video(ms(1));
         stats.video(ms(102));
         assert_eq!(stats.drain().gap_max_ms, 101);
-        stats.paused();
+        stats.start();
         stats.video(ms(9_000));
         stats.video(ms(9_016));
         assert_eq!(stats.drain().gap_max_ms, 16);

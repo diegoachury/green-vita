@@ -93,10 +93,10 @@ error-class-dns = تعذر تحديد عنوان الخادم — تحقق من 
 error-class-network = فشل الاتصال بالشبكة — تحقق من اتصال Wi-Fi
 
 paused-reconnect = إعادة اتصال البث
-paused-record = تسجيل اللعب والصوت · MKV
+paused-record = تسجيل اللعب والصوت · MKV · 30 s
 paused-record-stop = إيقاف التسجيل
 paused-record-saving = جارٍ حفظ التسجيل...
-paused-record-saved = تم حفظ التسجيل
+paused-record-saved = تم حفظ الفيديو في المعرض
 paused-record-error = انقطع التسجيل
 stalled-banner = توقف البث أثناء الخمول — توقف الجهاز عن إرسال الفيديو. قد يستعيده «العودة إلى اللعبة»؛ وإلا فاختر «إعادة اتصال البث».
 paused-xbox-guide = دليل Xbox
@@ -136,6 +136,9 @@ settings-latency-test-sub = يعرض مربعًا وامضًا وساعة إيق
 settings-section-about = حول
 
 gallery-title = المعرض
+capture-photo-saved = تم حفظ اللقطة في المعرض
+capture-video-saved = تم حفظ الفيديو في المعرض
+capture-photo-failed = تعذر حفظ اللقطة
 gallery-sub = صور ومقاطع اللعب
 gallery-all = الكل
 gallery-photos = الصور

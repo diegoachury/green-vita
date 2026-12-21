@@ -194,12 +194,10 @@ pub(crate) fn show(
     let mut frame = egui::Frame::central_panel(&ctx.style());
     frame.fill = egui::Color32::TRANSPARENT;
     egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
-        let badge = streaming.recording.badge();
         let hidden=streaming.bar_hidden && !streaming.recording.active();
-        if app.settings.stream_debug_mode!=StreamDebugMode::Off || !badge.is_empty(){
+        {
             use crate::streaming::video::{bar::{Bar,W,H},hud_overlay::GlyphCache};
-            let bar=Bar::new(&streaming.status,app.settings.stream_debug_mode!=StreamDebugMode::Off,
-                badge,streaming.direct_video_output().shot.state(),hidden);
+            let bar = streaming.capture_bar(&app.settings);
             let id=egui::Id::new("game_bar_bitmap");
             let cached=ctx.data(|d|d.get_temp::<(Bar,egui::TextureHandle)>(id));
             let texture=if let Some((_,texture))=cached.filter(|(b,_)|*b==bar){texture}

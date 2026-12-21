@@ -93,10 +93,10 @@ error-class-dns = サーバーのアドレスを解決できませんでした �
 error-class-network = ネットワーク接続に失敗しました — Wi-Fi 接続を確認してください
 
 paused-reconnect = ストリームを再接続
-paused-record = ゲームと音声を録画 · MKV
+paused-record = ゲームと音声を録画 · MKV · 30 s
 paused-record-stop = 録画を停止
 paused-record-saving = 録画を保存中...
-paused-record-saved = 録画を保存しました
+paused-record-saved = 動画をギャラリーに保存しました
 paused-record-error = 録画が中断されました
 stalled-banner = 待機中にストリームが停止しました — 本体が映像を送信していません。「ゲームに戻る」で復帰する場合があります。復帰しない場合は「ストリームを再接続」を選んでください。
 paused-xbox-guide = Xboxガイド
@@ -136,6 +136,9 @@ settings-latency-test-sub = テレビの横でVitaを撮影して遅延を測る
 settings-section-about = 情報
 
 gallery-title = ギャラリー
+capture-photo-saved = スクリーンショットをギャラリーに保存しました
+capture-video-saved = 動画をギャラリーに保存しました
+capture-photo-failed = スクリーンショットを保存できませんでした
 gallery-sub = ゲームの写真と動画
 gallery-all = すべて
 gallery-photos = 写真

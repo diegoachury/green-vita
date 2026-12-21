@@ -93,10 +93,10 @@ error-class-dns = Не удалось определить адрес серве
 error-class-network = Сбой сетевого подключения — проверьте соединение Wi-Fi
 
 paused-reconnect = Переподключить поток
-paused-record = Записать игру и звук · MKV
+paused-record = Записать игру и звук · MKV · 30 s
 paused-record-stop = Остановить запись
 paused-record-saving = Сохранение записи...
-paused-record-saved = Запись сохранена
+paused-record-saved = Видео сохранено в галерее
 paused-record-error = Запись прервана
 stalled-banner = Поток остановился из-за бездействия — консоль перестала отправлять видео. «Вернуться в игру» может восстановить его; иначе выберите «Переподключить поток».
 paused-xbox-guide = Гид Xbox
@@ -136,6 +136,9 @@ settings-latency-test-sub = Показывает мигающий квадрат
 settings-section-about = О программе
 
 gallery-title = Галерея
+capture-photo-saved = Снимок сохранён в галерее
+capture-video-saved = Видео сохранено в галерее
+capture-photo-failed = Не удалось сохранить снимок
 gallery-sub = Фото и видео ваших игр
 gallery-all = Все
 gallery-photos = Фото

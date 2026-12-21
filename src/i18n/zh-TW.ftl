@@ -93,10 +93,10 @@ error-class-dns = 無法解析伺服器位址 — 請檢查 Wi-Fi 連線
 error-class-network = 網路連線失敗 — 請檢查 Wi-Fi 連線
 
 paused-reconnect = 重新連接串流
-paused-record = 錄製遊戲與聲音 · MKV
+paused-record = 錄製遊戲與聲音 · MKV · 30 s
 paused-record-stop = 停止錄製
 paused-record-saving = 正在儲存錄製...
-paused-record-saved = 錄製已儲存
+paused-record-saved = 影片已儲存至相簿
 paused-record-error = 錄製已中斷
 stalled-banner = 串流因閒置而中斷 — 主機已停止傳送畫面。「返回遊戲」可能恢復；否則請選擇「重新連接串流」。
 paused-xbox-guide = Xbox 指南
@@ -136,6 +136,9 @@ settings-latency-test-sub = 顯示閃爍的方塊和碼錶，用於在電視旁�
 settings-section-about = 關於
 
 gallery-title = 相簿
+capture-photo-saved = 截圖已儲存至相簿
+capture-video-saved = 影片已儲存至相簿
+capture-photo-failed = 無法儲存截圖
 gallery-sub = 遊戲照片和影片
 gallery-all = 全部
 gallery-photos = 照片

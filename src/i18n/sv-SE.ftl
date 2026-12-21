@@ -93,10 +93,10 @@ error-class-dns = Kunde inte hitta serveradressen — kontrollera Wi-Fi-anslutni
 error-class-network = Nätverksanslutningen misslyckades — kontrollera Wi-Fi-anslutningen
 
 paused-reconnect = Återanslut strömmen
-paused-record = Spela in spel och ljud · MKV
+paused-record = Spela in spel och ljud · MKV · 30 s
 paused-record-stop = Stoppa inspelningen
 paused-record-saving = Sparar inspelningen...
-paused-record-saved = Inspelningen sparad
+paused-record-saved = Videon sparades i galleriet
 paused-record-error = Inspelningen avbröts
 stalled-banner = Strömmen stannade vid inaktivitet — konsolen slutade skicka video. ”Tillbaka till spelet” kan återställa den; välj annars ”Återanslut strömmen”.
 paused-xbox-guide = Xbox-guide
@@ -136,6 +136,9 @@ settings-latency-test-sub = Visar en blinkande ruta och ett stoppur för att fil
 settings-section-about = Om
 
 gallery-title = Galleri
+capture-photo-saved = Skärmbilden sparades i galleriet
+capture-video-saved = Videon sparades i galleriet
+capture-photo-failed = Kunde inte spara skärmbilden
 gallery-sub = Foton och videor från spelen
 gallery-all = Alla
 gallery-photos = Foton

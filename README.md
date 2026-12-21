@@ -93,7 +93,7 @@ All settings are saved in `ux0:data/xcloud-rust/settings.json`.
 | Video | Bitrate cap | Applies on the next connection. Home uses the lower of 5000 kbps and your limit. None removes the limit for cloud only. |
 | | Loss repair: Auto / Off | Auto briefly holds a damaged frame (up to ~45 ms) while lost packets are resent, only when resends arrive in time on your connection; Off shows the damage and waits for a keyframe. Live. |
 | Indicators | Off / FPS, network and battery / Full | Live statistics. |
-| Quick menu | Recording | Save game video, audio and an optional indicator subtitle track to MKV in `ux0:data/xcloud-rust/recordings`. Stop before closing the app. |
+| Quick menu | Recording | Save game video, audio and an optional indicator subtitle track to MKV in `ux0:data/xcloud-rust/recordings`. Tap REC again to stop early. Each clip ends automatically after 30 seconds. The next recording starts a new file. The camera button saves a PNG. Wait for the Gallery confirmation before closing the app. |
 
 ### Advanced settings
 

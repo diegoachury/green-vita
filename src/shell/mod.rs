@@ -141,13 +141,12 @@ pub async fn run(mut app: App) -> Result<()> {
                     use crate::pipeline::dashboard::{Action,hit};
                     let enabled=app.settings.stream_debug_mode!=crate::settings::StreamDebugMode::Off;
                     if let AppState::Streaming(stream)=&mut app.state
-                        && !stream.paused && (enabled || (!stream.recording.badge().is_empty() && x * 960.0 < 906.0))
+                        && !stream.paused
                         && let Some(action)=hit(x,y,stream.bar_hidden,stream.recording.active())
                     {
                         bar_finger=Some(finger_id);
                         match action {
                             Action::Record=>{stream.bar_hidden=false;stream.recording.toggle();}
-                            Action::Pause=>stream.recording.pause(),
                             Action::Camera=>{
                                 stream.bar_hidden=false;
                                 stream.direct_video_output().shot.request(crate::streaming::video::bar::Bar::new(
@@ -349,10 +348,12 @@ pub async fn run(mut app: App) -> Result<()> {
         let hud_drawn_by_decoder = crate::shell::direct_present::DIRECT_MODE
             .load(std::sync::atomic::Ordering::Relaxed)
             && surface.direct_framebuffers_active();
-        // The recording badge is independent of the diagnostics switch, including
-        // when direct presentation is disabled or still starting.
-        let overlay_needed = app.settings.stream_debug_mode != crate::settings::StreamDebugMode::Off
-            || app.state.streaming().is_some_and(|s| !s.recording.badge().is_empty());
+        // Capture controls stay accessible even with diagnostics off.
+        if let AppState::Streaming(stream) = &mut app.state {
+            let shot = stream.direct_video_output().shot.state();
+            stream.feedback.update(std::time::Instant::now(), shot, stream.recording.saved());
+        }
+        let overlay_needed = app.state.streaming().is_some();
         let ui_needed = ps_hold.is_some()
             || vita_ime_active
             || app.settings.latency_test_active()

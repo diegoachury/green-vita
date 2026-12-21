@@ -106,7 +106,6 @@ impl Values {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Record,
-    Pause,
     Camera,
     Fold,
     Locked,
@@ -126,14 +125,43 @@ pub(crate) fn hit(x: f32, y: f32, hidden: bool, recording: bool) -> Option<Actio
     if hidden {
         return None;
     }
-    if x >= 858. {
+    if x >= 846. {
         Some(Action::Camera)
-    } else if x >= 820. {
-        Some(Action::Pause)
     } else if x >= 780. {
         Some(Action::Record)
     } else {
         None
+    }
+}
+
+/// Result edges are independent. Taking a picture during REC must not hide
+/// either confirmation, and a completed write cannot keep refreshing it.
+#[derive(Default)]
+pub(crate) struct Feedback {
+    last_photo: u8,
+    last_video: bool,
+    photo: Option<(std::time::Instant, bool)>,
+    video: Option<std::time::Instant>,
+}
+impl Feedback {
+    pub(crate) fn update(&mut self, now: std::time::Instant, shot: u8, saved: bool) {
+        if self.last_photo != shot {
+            self.last_photo = shot;
+            self.photo = (shot == 2 || shot == 3).then_some((now, shot == 2));
+        }
+        if saved != self.last_video {
+            self.last_video = saved;
+            self.video = saved.then_some(now);
+        }
+        let visible = std::time::Duration::from_secs(3);
+        self.photo = self.photo.filter(|(t, _)| now.duration_since(*t) < visible);
+        self.video = self.video.filter(|t| now.duration_since(*t) < visible);
+    }
+    pub(crate) fn photo(&self) -> Option<bool> {
+        self.photo.map(|(_, ok)| ok)
+    }
+    pub(crate) fn video(&self) -> bool {
+        self.video.is_some()
     }
 }
 
@@ -157,9 +185,28 @@ mod tests {
         );
     }
     #[test]
+    fn notices_wait_for_flush_expire_and_reappear() {
+        let t = std::time::Instant::now();
+        let mut state = Feedback::default();
+        state.update(t, 1, false);
+        assert_eq!((state.photo(), state.video()), (None, false));
+        state.update(t, 2, true);
+        assert_eq!((state.photo(), state.video()), (Some(true), true));
+        let t = t + std::time::Duration::from_secs(3);
+        state.update(t, 2, true);
+        assert_eq!((state.photo(), state.video()), (None, false));
+        state.update(t, 1, false);
+        state.update(t, 3, false);
+        assert_eq!((state.photo(), state.video()), (Some(false), false));
+        state.update(t, 1, false);
+        state.update(t, 2, false);
+        assert_eq!(state.photo(), Some(true));
+    }
+    #[test]
     fn touch_regions() {
         assert_eq!(hit(799. / 960., 0.05, false, false), Some(Action::Record));
-        assert_eq!(hit(834. / 960., 0.05, false, true), Some(Action::Pause));
+        assert_eq!(hit(834. / 960., 0.05, false, true), Some(Action::Record));
+        assert_eq!(hit(850. / 960., 0.05, false, false), Some(Action::Camera));
         assert_eq!(hit(882. / 960., 0.05, false, true), Some(Action::Camera));
         assert_eq!(hit(935. / 960., 0.05, true, false), Some(Action::Fold));
         assert_eq!(hit(935. / 960., 0.05, false, true), Some(Action::Locked));

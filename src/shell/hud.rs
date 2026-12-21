@@ -76,13 +76,7 @@ impl HudDriver {
             .map(|s| s.status.as_str())
             .unwrap_or("");
         let mode = app.settings.stream_debug_mode;
-        let bar = Bar::new(
-            status,
-            mode != StreamDebugMode::Off,
-            stream.recording.badge(),
-            stream.direct_video_output().shot.state(),
-            hidden,
-        );
+        let bar = stream.capture_bar(&app.settings);
         self.last_hidden = hidden;
         if self.showing
             && self.last_mode == Some(mode)

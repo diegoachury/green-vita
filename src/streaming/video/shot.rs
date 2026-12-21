@@ -97,9 +97,16 @@ fn save(mut rgba: Vec<u8>, bar: &Bar) -> io::Result<()> {
     for px in rgba.chunks_exact_mut(4) {
         px[3] = 255;
     }
-    let mut out = io::BufWriter::with_capacity(65536, picture_file()?);
-    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub)
+    let (file, path) = picture_file()?;
+    let mut out = io::BufWriter::with_capacity(65536, file);
+    let result = PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub)
         .write_image(&rgba, 960, 544, image::ExtendedColorType::Rgba8)
-        .map_err(|_| io::Error::other("PNG encode"))?;
-    out.flush()
+        .map_err(|_| io::Error::other("PNG encode"))
+        .and_then(|_| out.flush());
+    drop(out);
+    if result.is_err() {
+        // Only the file we just created. A truncated PNG must not appear as a new photo.
+        let _ = std::fs::remove_file(path);
+    }
+    result
 }

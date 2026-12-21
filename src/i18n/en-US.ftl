@@ -101,10 +101,10 @@ error-class-dns = Could not resolve the server address — check the Wi-Fi conne
 error-class-network = Network connection failed — check the Wi-Fi connection
 
 paused-reconnect = Reconnect stream
-paused-record = Record gameplay and audio · MKV
+paused-record = Record gameplay and audio · MKV · 30 s
 paused-record-stop = Stop recording
 paused-record-saving = Saving recording...
-paused-record-saved = Recording saved
+paused-record-saved = Video saved to Gallery
 paused-record-error = Recording interrupted
 stalled-banner = Stream stalled while idle — the console stopped sending video. "Return to game" may recover it; otherwise choose "Reconnect stream".
 settings-locale = Language
@@ -138,6 +138,9 @@ settings-section-diagnostics = Diagnostics
 settings-section-about = About
 
 gallery-title = Gallery
+capture-photo-saved = Screenshot saved to Gallery
+capture-video-saved = Video saved to Gallery
+capture-photo-failed = Could not save screenshot
 gallery-sub = Game photos and videos
 gallery-all = All
 gallery-photos = Photos

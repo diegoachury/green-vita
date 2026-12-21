@@ -123,7 +123,7 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand
                     if key == "paused-record-error" {
                         format!("{} · {} · {}", i18n.text(key),rec.badge(),i18n.text("paused-record"))
                     } else if key == "paused-record-saved" {
-                        format!("{} · {}", i18n.text(key), i18n.text("paused-record"))
+                        if app.state.streaming().unwrap().feedback.video() { i18n.text(key) } else { i18n.text("paused-record") }
                     } else {
                         i18n.text(key)
                     }

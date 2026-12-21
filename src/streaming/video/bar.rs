@@ -4,13 +4,16 @@ use super::hud_overlay::{self, GlyphCache, OverlayText, rgb};
 use crate::pipeline::dashboard::{Values, device, values};
 
 pub(crate) const W: usize = 960;
-pub(crate) const H: usize = 40;
+pub(crate) const H: usize = 78;
 #[derive(Clone, PartialEq)]
 pub(crate) struct Bar {
     readings: Option<Values>,
     badge: &'static str,
     shot: u8,
     pub(crate) hidden: bool,
+    seconds: Option<u64>,
+    notice: String,
+    failed_photo: bool,
 }
 impl Bar {
     pub(crate) fn new(
@@ -25,7 +28,33 @@ impl Bar {
             badge,
             shot,
             hidden,
+            seconds: None,
+            notice: String::new(),
+            failed_photo: false,
         }
+    }
+    pub(crate) fn feedback(
+        mut self,
+        seconds: Option<u64>,
+        state: &crate::pipeline::dashboard::Feedback,
+        translate: impl Fn(&'static str) -> String,
+    ) -> Self {
+        self.seconds = seconds;
+        if let Some(ok) = state.photo() {
+            self.failed_photo = !ok;
+            self.notice = translate(if ok {
+                "capture-photo-saved"
+            } else {
+                "capture-photo-failed"
+            });
+        }
+        if state.video() {
+            if !self.notice.is_empty() {
+                self.notice.push_str("   /   ");
+            }
+            self.notice.push_str(&translate("capture-video-saved"));
+        }
+        self
     }
     pub(crate) fn paint(&self, cache: &mut GlyphCache) -> Vec<u32> {
         let mut c = Canvas(vec![0; W * H]);
@@ -140,58 +169,51 @@ impl Bar {
             );
             // Battery percentage fits alongside the battery icon by sharing its label with Wi-Fi.
             label(741, 782, bat.clone(), if level <= 15 { red } else { white });
-        } else if self.badge.is_empty() && self.shot == 0 {
-            return c.0;
         } else {
-            c.rect(780, 3, 128, 34, 12, bg);
+            c.rect(780, 3, 176, 34, 12, bg);
         }
-        let active = matches!(self.badge, "REC" | "REC ..." | "PAUSE");
+        let active = matches!(self.badge, "REC" | "REC ...");
         let failed = self.badge.starts_with("REC !");
-        let paused = self.badge == "PAUSE";
-        // REC, pause/resume, camera and visibility. Touch cells are wider than their glyphs.
-        if !self.badge.is_empty() {
-            let title = match self.badge {
-                "REC" => "REC",
-                "PAUSE" => "II",
-                "REC ..." => "...",
-                "SAVE ..." => "SAVE",
-                "REC ! <64 MiB" => "<64MB",
-                _ => "ERR",
-            };
-            let color = if paused {
-                amber
-            } else if failed || active {
-                red
-            } else {
-                gray
-            };
-            // In recording mode the battery stays in its own cell.
+        if active {
+            c.rect(789, 14, 12, 12, 3, red);
             texts.push(OverlayText {
-                x: 790.,
-                y: 5.,
+                x: 807.,
+                y: 6.,
                 size_px: 11.,
                 align_right: false,
-                color,
-                text: title.into(),
+                color: red,
+                text: if self.badge == "REC" { "REC" } else { "..." }.into(),
+            });
+            if let Some(n) = self.seconds {
+                texts.push(OverlayText {
+                    x: 807.,
+                    y: 18.,
+                    size_px: 14.,
+                    align_right: false,
+                    color: white,
+                    text: format!("{n:02}s"),
+                });
+            }
+        } else if self.badge.is_empty() {
+            c.rect(805, 12, 16, 16, 8, red);
+            c.rect(808, 15, 10, 10, 5, bg);
+            c.rect(810, 17, 6, 6, 3, red);
+        } else {
+            texts.push(OverlayText {
+                x: 787.,
+                y: 13.,
+                size_px: 13.,
+                align_right: false,
+                color: if failed { red } else { amber },
+                text: match self.badge {
+                    "REC ! <64 MiB" => "<64MB",
+                    "SAVE ..." => "SAVE",
+                    _ => "REC !",
+                }
+                .into(),
             });
         }
-        if active {
-            c.rect(796, 19, 12, 12, 3, red);
-        } else {
-            c.rect(795, 13, 14, 14, 7, red);
-            c.rect(798, 16, 8, 8, 4, bg);
-            c.rect(800, 18, 4, 4, 2, red);
-        }
-        let col = if active { white } else { rgb(81, 99, 122) };
-        if paused {
-            for dx in 0..11 {
-                let half = (11 - dx) * 7 / 11;
-                c.rect(829 + dx, 20 - half, 1, 1 + 2 * half, 0, green);
-            }
-        } else {
-            c.rect(828, 13, 4, 15, 1, col);
-            c.rect(836, 13, 4, 15, 1, col);
-        }
+        c.rect(845, 11, 1, 18, 0, rgb(46, 59, 79));
         let camera = match self.shot {
             1 => amber,
             2 => green,
@@ -206,13 +228,28 @@ impl Bar {
         if self.shot == 2 {
             c.rect(893, 8, 5, 5, 2, green);
         }
-        if self.readings.is_some() && (active || self.shot == 1) {
+        if active || self.shot == 1 {
             c.rect(927, 18, 12, 10, 2, gray);
             c.rect(929, 12, 8, 10, 4, gray);
             c.rect(931, 14, 4, 4, 1, bg);
-        } else if self.readings.is_some() {
+        } else {
             c.line(926, 23, 933, 16, gray);
             c.line(933, 16, 940, 23, gray);
+        }
+        if !self.notice.is_empty() {
+            let count = self.notice.chars().count() as f32;
+            let size = (880. / (count * 0.64)).min(18_f32);
+            let len = (hud_overlay::mono_advance(size) * count).ceil() as usize;
+            let left = W.saturating_sub(len) / 2;
+            c.rect(left.saturating_sub(13), 43, len + 26, 32, 10, bg);
+            texts.push(OverlayText {
+                x: left as f32,
+                y: 59. - size / 2.,
+                size_px: size,
+                align_right: false,
+                color: if self.failed_photo { amber } else { green },
+                text: self.notice.clone(),
+            });
         }
         let glyphs = hud_overlay::rasterize(&texts, cache, W as u32, H as u32);
         // SAFETY: a full contiguous RGBA buffer of W*H pixels, owned by the worker.
