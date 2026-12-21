@@ -2,6 +2,14 @@
 
 Desde 0.5.47-auto.6, greenvita-51 actualiza GreenVita Lab con el mismo identificador `GVLAB0001` y el mismo directorio `ux0:data/greenvita-lab/`. El paquete `greenvita-51.vpk` mantiene esta separación tanto al compilar en local como en GitHub Actions. La aplicación oficial conserva sus propios datos y su icono.
 
+## Galería en greenvita-51 0.5.55
+
+En la pantalla inicial abre **Galería**, debajo de **Mi consola**. Filtra por **Todo**, **Fotos** o **Videos**. Toca una miniatura para abrirla. En un video usa **Reproducir**, **Pausa** y **Reanudar**, o pulsa X con ese control seleccionado. La pausa conserva la posición de imagen y audio. Al cerrar el visor se vuelve al inicio del clip.
+
+Para descargar un original, conecta el teléfono a la misma red privada de confianza. Elige **Compartir por Wi-Fi**, escanea el QR y solicita la descarga. Confirma en la Vita solo la solicitud que acabas de hacer. El enlace local permite una sola transferencia, caduca tras 120 segundos de espera y se cancela al volver. La conexión HTTP no cifra el archivo.
+
+La galería lee los archivos de la carpeta propia del fork. La actualización conserva los clips antiguos. Los intervalos sin imágenes que ya estaban en un MKV siguen presentes durante la reproducción.
+
 ## Pruebas de resolución, audio y pantalla en auto.18
 
 En **Mi consola → Balance**, inicia una sesión sin marcadores para obtener la referencia. Cierra la sesión desde la aplicación y conserva juntos `metrics.csv`, `recovery.csv` y `stream51.txt` de `ux0:data/greenvita-lab/` antes de volver a conectar. El último archivo se actualiza al cierre en Balance. Si la sesión termina a la fuerza o se usa otro perfil, podría quedar un informe anterior.
@@ -22,14 +30,13 @@ Abre la [guía de estilo](identidad.html) en un navegador desde una copia local 
 
 ## Barra superior y acciones táctiles
 
-Activa **Configuración → Diagnóstico → Overlay de depuración → FPS, red y batería**. La barra compacta se dibuja en el borde superior de la imagen, en 40 de las 544 filas de la pantalla. Las celdas de control están a la derecha. Los botones funcionan durante la transmisión.
+Los controles de captura están disponibles incluso con los indicadores apagados. Para ver las métricas elige **Configuración → Diagnóstico → Overlay de depuración → FPS, red y batería**. La barra compacta se dibuja en el borde superior de la imagen, en 40 de las 544 filas de la pantalla. Las celdas de control están a la derecha. Los botones funcionan durante la transmisión.
 
 | Control | Acción |
 |---|---|
 | Círculo rojo | Iniciar el MKV con video, audio y una pista de indicadores. Al grabar se convierte en un cuadrado rojo para detener. |
-| Dos barras o triángulo | Pausar o reanudar la grabación sin pausar el juego. El archivo continúa desde el siguiente IDR y excluye el tiempo en pausa. |
 | Cámara | Guardar una imagen PNG de 960 × 544 con la barra de indicadores en el mismo directorio del MKV. Tomar una captura requiere copiar un cuadro completo. El icono cambia a verde al guardar o rojo si falla. |
-| Flecha | Plegar o desplegar la barra. Se bloquea durante la captura, la grabación y su pausa. La barra vuelve a mostrarse al iniciar desde el menú rápido. |
+| Flecha | Plegar o desplegar la barra. Se bloquea durante la captura y la grabación. La barra vuelve a mostrarse al iniciar desde el menú rápido. |
 
 Las flechas roja y azul muestran el tráfico enviado y recibido por el socket de la sesión. El icono de video indica el bitrate de video y el de pulso indica GAP. Desde 0.5.47-auto.5, las velocidades usan bits por segundo. La vista completa presenta diagnósticos adicionales bajo la barra. La captura PNG incluye la barra compacta y prescinde de los diagnósticos ampliados.
 
@@ -37,7 +44,7 @@ Las flechas roja y azul muestran el tráfico enviado y recibido por el socket de
 
 1. Abre greenvita-51 e inicia sesión. Durante el juego mantén SELECT y pulsa START, o usa el atajo elegido en Configuración.
 2. Elige **Grabar partida y audio · MKV**. La partida vuelve al primer plano. `REC ...` indica que se espera un cuadro completo de referencia y `REC` confirma la captura activa. Se puede solicitar un cuadro clave a la Xbox a través del mecanismo normal de recuperación.
-3. Abre de nuevo el menú y elige **Detener grabación**. Antes de salir espera a ver **Grabación guardada**. Si aparece `REC !`, revisa el espacio y la tarjeta. Se puede volver a intentar desde esa misma fila.
+3. La grabación termina al llegar a 30 segundos. Para detenerla antes, toca el cuadrado rojo o elige **Detener grabación**. Cada grabación crea un archivo nuevo. La pausa está disponible al reproducirlo en la galería. Antes de salir espera el aviso de guardado. Si aparece `REC !`, revisa el espacio y la tarjeta. Se puede volver a intentar desde esa misma fila.
 4. Busca los archivos `greenvita-51-*.mkv` en `ux0:data/greenvita-lab/recordings/` con VitaShell. No necesitas conectar un cable, tener un Mac encendido ni instalar un plugin para grabar.
 
 El archivo incluye la señal H.264 y el audio Opus recibidos de Xbox, incluyendo conversaciones o notificaciones que se transmitan. No se activa automáticamente ni se envían archivos fuera de la Vita. El punto de captura está antes de la cola del decodificador. La tercera pista contiene los indicadores en formato ASS, marcada por defecto y alineada en la parte superior. Un reproductor con soporte de ASS puede mostrarla y ocultarla. El aspecto exacto y la tipografía dependen del reproductor. El video conserva los cuadros enviados por Xbox. Los botones táctiles, los menús locales y los tirones causados solo por la presentación en la Vita quedan fuera de esa pista de video. Puede haber huecos cuando se pierde video en la red. Tras detectar un cuadro dañado, se omiten cuadros dependientes hasta recibir otro IDR. La alineación inicial del audio se estima a partir de la llegada de la primera muestra. Falta evaluar la sincronía en partidas largas.
