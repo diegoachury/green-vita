@@ -206,8 +206,16 @@ impl SdlEguiPainter {
         let mut pixels = Vec::with_capacity(image.width() * image.height() * 4);
         match image {
             egui::ImageData::Color(image) => {
+                // Gallery frames are opaque. At full alpha the stored sRGBA
+                // bytes already match SDL. Avoid linearizing and converting
+                // back 130,560 pixels per frame on the Vita.
                 for pixel in &image.pixels {
-                    pixels.extend_from_slice(&pixel.to_srgba_unmultiplied());
+                    let rgba = if pixel.a() == 255 {
+                        pixel.to_array()
+                    } else {
+                        pixel.to_srgba_unmultiplied()
+                    };
+                    pixels.extend_from_slice(&rgba);
                 }
             }
             egui::ImageData::Font(image) => {
