@@ -1,0 +1,239 @@
+{
+  "project": "green-vita",
+  "base": "ddf5c7a",
+  "factIds": [
+    "E1",
+    "E2",
+    "E3",
+    "E4",
+    "E5"
+  ],
+  "evidence": "plan.md#evidencia-local",
+  "contract": "plan.md#decisión-de-arquitectura-propuesta",
+  "status": "approved-local-qr",
+  "approvals": [
+    "Revisar plan antes de ejecutar",
+    "Decidir alternativa Wi-Fi",
+    "Instalación o publicación por separado"
+  ],
+  "tasks": [
+    {
+      "id": "T1",
+      "type": "media-contract",
+      "title": "Catálogo local",
+      "factIds": [
+        "E2"
+      ],
+      "dependsOn": [],
+      "allowedPaths": [
+        "src/gallery/catalog.rs",
+        "src/gallery/mod.rs",
+        "src/pipeline/recording.rs",
+        "tools/gallery_test.rs",
+        "src/gallery/**"
+      ],
+      "forbiddenPaths": [
+        "ux0:/**",
+        "../diagnostico-*/**",
+        ".git/**",
+        "src/api_xbox/auth.rs",
+        ".github/workflows/**"
+      ],
+      "acceptanceCriteria": [
+        "0, 1 y 500 archivos válidos",
+        "No mezclar instalaciones ni escribir originales",
+        "Archivo vacío o carpeta ausente sin bloqueo"
+      ],
+      "tokenBudget": 3200,
+      "timeoutPolicy": "Detener y registrar estado a los 30 minutos de ejecución por tarea.",
+      "retryPolicy": "Reintentar una vez solo tras diagnosticar el error.",
+      "optional": false
+    },
+    {
+      "id": "T2",
+      "type": "media-spike",
+      "title": "Prueba de lectura MKV",
+      "factIds": [
+        "E3"
+      ],
+      "dependsOn": [
+        "T1"
+      ],
+      "allowedPaths": [
+        "src/gallery/mkv.rs",
+        "tools/gallery_video_test.rs"
+      ],
+      "forbiddenPaths": [
+        "ux0:/**",
+        "../diagnostico-*/**",
+        ".git/**",
+        "src/api_xbox/auth.rs",
+        ".github/workflows/**"
+      ],
+      "acceptanceCriteria": [
+        "H.264 y audio Opus en un archivo de la app",
+        "Truncado sin lectura fuera de límites",
+        "Registrar dependencia, coste y licencia"
+      ],
+      "tokenBudget": 5200,
+      "timeoutPolicy": "Detener y registrar estado a los 30 minutos de ejecución por tarea.",
+      "retryPolicy": "Reintentar una vez solo tras diagnosticar el error.",
+      "optional": false
+    },
+    {
+      "id": "T3",
+      "type": "ui",
+      "title": "Navegación y visor de fotos",
+      "factIds": [
+        "E1",
+        "E2",
+        "E5"
+      ],
+      "dependsOn": [
+        "T1",
+        "T2"
+      ],
+      "allowedPaths": [
+        "src/app/**",
+        "src/i18n.rs",
+        "src/i18n/*.ftl",
+        "src/gallery/{mod,thumbnails}.rs",
+        "src/main.rs",
+        "src/gallery/**"
+      ],
+      "forbiddenPaths": [
+        "ux0:/**",
+        "../diagnostico-*/**",
+        ".git/**",
+        "src/api_xbox/auth.rs",
+        ".github/workflows/**"
+      ],
+      "acceptanceCriteria": [
+        "Tres destinos independientes por toque y mando",
+        "Preserva foco y filtro",
+        "100 archivos, objetivo de cuadrícula en menos de 1 s",
+        "Paridad de 19 idiomas"
+      ],
+      "tokenBudget": 6500,
+      "timeoutPolicy": "Detener y registrar estado a los 30 minutos de ejecución por tarea.",
+      "retryPolicy": "Reintentar una vez solo tras diagnosticar el error.",
+      "optional": false
+    },
+    {
+      "id": "T4",
+      "type": "playback",
+      "title": "Visor de clips",
+      "factIds": [
+        "E3",
+        "E5"
+      ],
+      "dependsOn": [
+        "T2",
+        "T3"
+      ],
+      "allowedPaths": [
+        "src/gallery/**",
+        "src/app/ui/screens/gallery.rs",
+        "src/streaming/video/{mod,decoder}.rs",
+        "src/streaming/audio.rs",
+        "src/shell/mod.rs",
+        "src/app/ui/**",
+        "src/streaming/video/gallery.rs",
+        "src/shell/egui_painter.rs"
+      ],
+      "forbiddenPaths": [
+        "ux0:/**",
+        "../diagnostico-*/**",
+        ".git/**",
+        "src/api_xbox/auth.rs",
+        ".github/workflows/**"
+      ],
+      "acceptanceCriteria": [
+        "T2 aprobada",
+        "Reproducir, pausar, volver y liberar decodificador",
+        "3 clips y 10 cierres, desfase objetivo inferior a 100 ms"
+      ],
+      "tokenBudget": 6500,
+      "timeoutPolicy": "Detener y registrar estado a los 30 minutos de ejecución por tarea.",
+      "retryPolicy": "Reintentar una vez solo tras diagnosticar el error.",
+      "optional": false
+    },
+    {
+      "id": "T5",
+      "type": "sharing",
+      "title": "Descarga temporal por QR",
+      "factIds": [
+        "E4"
+      ],
+      "dependsOn": [
+        "T3",
+        "T4"
+      ],
+      "allowedPaths": [
+        "src/gallery/share.rs",
+        "src/app/ui/screens/gallery.rs",
+        "src/app/ui/screens/token_setup.rs",
+        "src/i18n/*.ftl",
+        "tools/gallery_share_test.rs"
+      ],
+      "forbiddenPaths": [
+        "ux0:/**",
+        "../diagnostico-*/**",
+        ".git/**",
+        "src/api_xbox/auth.rs",
+        ".github/workflows/**"
+      ],
+      "acceptanceCriteria": [
+        "Alternativa aceptada por usuario",
+        "Solo archivo seleccionado y descarga autorizada",
+        "Caducidad, cancelación y red perdida",
+        "PNG y MKV con igualdad binaria"
+      ],
+      "tokenBudget": 4500,
+      "timeoutPolicy": "Detener y registrar estado a los 30 minutos de ejecución por tarea.",
+      "retryPolicy": "Reintentar una vez solo tras diagnosticar el error.",
+      "optional": true
+    },
+    {
+      "id": "T6",
+      "type": "test-review",
+      "title": "Integración, privacidad y revisión",
+      "factIds": [
+        "E1",
+        "E2",
+        "E3",
+        "E4",
+        "E5"
+      ],
+      "dependsOn": [
+        "T4",
+        "T5"
+      ],
+      "allowedPaths": [
+        "tools/gallery*_test.rs",
+        "docs/features/galeria/**",
+        "Cargo.toml",
+        "Cargo.lock",
+        "CHANGELOG.md",
+        "README.md"
+      ],
+      "forbiddenPaths": [
+        "ux0:/**",
+        "../diagnostico-*/**",
+        ".git/**",
+        "src/api_xbox/auth.rs",
+        ".github/workflows/**"
+      ],
+      "acceptanceCriteria": [
+        "Aceptar T5 omitida si se descarta QR",
+        "VPK identificado y validado",
+        "Volver a los dos destinos Xbox sin recursos retenidos",
+        "Preservar REC, capturas y métricas"
+      ],
+      "tokenBudget": 3000,
+      "timeoutPolicy": "Detener y registrar estado a los 30 minutos de ejecución por tarea.",
+      "retryPolicy": "Reintentar una vez solo tras diagnosticar el error.",
+      "optional": false
+    }
+  ]
+}
