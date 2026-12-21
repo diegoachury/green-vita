@@ -56,8 +56,6 @@ jobs:
           set -euo pipefail
           export GIT_SHA="${GITHUB_SHA:0:7}-$VARIANT"
           export BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          python3 tools/stage-lab.py lab-build
-          cd lab-build
           grep -q '^title_id = "GVLAB0001"' Cargo.toml
           case "$VARIANT" in
             thin-lto)
@@ -73,15 +71,15 @@ jobs:
             grep -F 'Lab: scalar PNG checksum' /tmp/build.log
             grep -F 'Lab: main executable' /tmp/build.log
           fi
-          python3 ../tools/check-release.py --lab target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
+          python3 tools/check-release.py target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
           cd target/armv7-sony-vita-newlibeabihf/release
           sha256sum greenvita-51.vpk > greenvita-51.vpk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: compiler-${{ matrix.variant }}-${{ github.run_id }}
           path: |
-            lab-build/target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
-            lab-build/target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk.sha256
+            target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
+            target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk.sha256
           retention-days: 1
           if-no-files-found: error
   test:
@@ -102,6 +100,8 @@ jobs:
           /tmp/balance
           rustc --edition=2024 --test tools/recording_test.rs -o /tmp/recording
           /tmp/recording
+          XHOME_LAB=1 rustc --edition=2024 --test tools/gallery_test.rs -o /tmp/gallery
+          /tmp/gallery --test-threads=1
           export CARGO_PKG_VERSION=host
           for test in tools/presentation_test tools/metrics51_test tools/rtc_host_test tools/decode_host_test src/pipeline/media_clock src/api/streaming/rtc/service src/streaming/video/idr_admission src/api_xbox/streaming/ice_repost; do
             rustc --edition=2024 --test "$test.rs" -o /tmp/lab-test
@@ -125,19 +125,19 @@ jobs:
         run: |
           export GIT_SHA="${GITHUB_SHA:0:7}"
           export BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          # Keep test builds separate from the installed release and its user data.
-          python3 tools/stage-lab.py lab-build
-          cd lab-build
+          # Only the fork may be installed from this workflow.
+          grep -qx 'title_name = "greenvita-51"' Cargo.toml
+          if grep -r -F 'ux0:data/xcloud-rust' src; then exit 1; fi
           grep -q '^title_id = "GVLAB0001"' Cargo.toml
           cargo vita build vpk --release
-          python3 ../tools/check-release.py --lab target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
+          python3 tools/check-release.py target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
           cd target/armv7-sony-vita-newlibeabihf/release
           sha256sum greenvita-51.vpk > greenvita-51.vpk.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: xhome-test-${{ github.run_id }}
           path: |
-            lab-build/target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
-            lab-build/target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk.sha256
+            target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
+            target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk.sha256
           if-no-files-found: error
           retention-days: 1

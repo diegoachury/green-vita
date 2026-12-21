@@ -1,5 +1,15 @@
 # Changelog
 
+## greenvita-51 0.5.55
+
+- Update GVLAB0001 in place and keep its existing recordings, session and settings.
+- Open the gallery from the mode selector, pause or resume playback and share one
+  selected file with confirmation on trusted Wi-Fi.
+- Save photos while recording. Show a confirmation on save and end each clip
+  automatically at 30 seconds.
+- Accelerate playback copies and ignore proven duplicate video packets.
+  Damaged streams can still leave gaps until the next valid keyframe.
+
 ## 0.5.49 (local gallery build)
 
 - Browse local photos and recordings from the mode selector, filter by media

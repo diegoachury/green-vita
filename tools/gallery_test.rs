@@ -1,4 +1,6 @@
 //! rustc --edition=2024 --test tools/gallery_test.rs -o /tmp/gallery-tests
+#[path = "../src/identity.rs"]
+mod identity;
 #[path = "../src/gallery/playback.rs"]
 mod playback;
 #[path = "../src/gallery/catalog.rs"]
@@ -82,6 +84,7 @@ fn one_file_one_confirmation() {
         let mut reply = String::new();
         request(&s, key).read_to_string(&mut reply).unwrap();
         assert!(reply.contains("Descargar"));
+        assert!(reply.contains("<title>greenvita-51</title>"));
         assert_eq!(s.status(), share::READY);
         s.allow();
         assert_eq!(s.status(), share::READY);
@@ -103,6 +106,9 @@ fn one_file_one_confirmation() {
         let mut out = vec![];
         socket.read_to_end(&mut out).unwrap();
         let i = out.windows(4).position(|x| x == b"\r\n\r\n").unwrap() + 4;
+        let ext = if video { "mkv" } else { "png" };
+        let header = std::str::from_utf8(&out[..i]).unwrap();
+        assert!(header.contains(&format!("filename=\"greenvita-51.{ext}\"")));
         assert_eq!(&out[i..], std::fs::read(&item.path).unwrap().as_slice());
         assert!(TcpStream::connect(s.url.split('/').nth(2).unwrap()).is_err());
         let s = share::Share::open(Ipv4Addr::LOCALHOST, &item, key.into(), "x").unwrap();
@@ -142,4 +148,14 @@ fn cancelling_while_waiting_closes_the_connection_without_a_body() {
     let mut body = Vec::new();
     let _ = socket.read_to_end(&mut body);
     assert!(body.is_empty());
+}
+
+#[test]
+fn fork_gallery_uses_the_existing_album() {
+    assert_eq!(identity::NAME, "greenvita-51");
+    assert_eq!(identity::data_path!("/recordings"), "ux0:data/greenvita-lab/recordings");
+    let config = include_str!("../Cargo.toml");
+    for line in [r#"name = "greenvita-51""#, r#"title_id = "GVLAB0001""#, r#"title_name = "greenvita-51""#] {
+        assert!(config.lines().any(|s| s == line));
+    }
 }

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/greenvita.png" alt="GreenVita" width="220">
+  <img src="assets/greenvita-51.png" alt="greenvita-51" width="220">
 </p>
 
-<h1 align="center">GreenVita</h1>
+<h1 align="center">greenvita-51</h1>
 
 <p align="center">
   Xbox Cloud Gaming and Xbox Remote Play (home console streaming) on PlayStation Vita.
@@ -16,20 +16,16 @@
   <img alt="Xbox Cloud Gaming" src="https://img.shields.io/badge/Xbox-Cloud%20Gaming-107c10?style=for-the-badge&logo=xbox&logoColor=white">
 </p>
 
-This local build is an independent fork of [GreenVita](https://github.com/michalkrol/green-vita).
-It uses the upstream title ID `GREENVITA`. **Installing it replaces the regular app.**
-Back up `ux0:data/xcloud-rust` privately and keep your previous VPK before updating.
-The session and its key can be stored together on the card. Treat both the card and
-the backup as credentials. To roll back, close the app, reinstall the previous VPK
-and restore the backup if needed. An expired session may require sign-in again.
+**greenvita-51** is an independent fork of [GreenVita](https://github.com/michalkrol/green-vita).
+This branch updates the existing **GVLAB0001** installation. It keeps the fork's
+session, settings, gallery and logs in `ux0:data/greenvita-lab/`. The regular
+GreenVita app has its own title ID and data. Keep backups private because the
+session and its key may be stored together on the card.
 
-Home streaming uses Balance, with congestion feedback (TWCC), safe keyframe recovery
-and a ceiling of 5000 kbps. Lower manual limits still apply. Cloud streaming keeps
-its selected limit. This build includes no VPN.
-
-For a separate experimental installation use `make lab`. It creates
-`target/lab/greenvita-51.vpk` with title ID `GVLAB0001` and its own
-`ux0:data/greenvita-lab` folder. [Lab guide](docs/GREENVITA-LAB.md).
+For Home streaming we recommend Balance. It uses TWCC, safe recovery and
+up to 5000 kbps. Lower manual caps still apply. Default and Extreme remain
+available, and existing profile choices are preserved. Cloud streaming keeps
+its selected limit. [Fork settings and diagnostics](docs/GREENVITA-LAB.md).
 
 ## Install
 
@@ -40,18 +36,18 @@ You need a homebrew-enabled PS Vita with VitaShell and a Microsoft account:
 - **Cloud:** a Game Pass subscription that includes Xbox Cloud Gaming, in a
   country where it is available.
 
-1. Build `green-vita.vpk` with `make vpk` from this branch or use its verified test artifact.
-2. Verify with `python3 tools/check-release.py path/to/green-vita.vpk`, then transfer the VPK to the Vita. Use `--lab` for a Lab package.
+1. Build `greenvita-51.vpk` with `make vpk` from this branch or use its verified test artifact.
+2. Verify with `python3 tools/check-release.py path/to/greenvita-51.vpk`, then transfer the VPK to the Vita.
 3. Install it with VitaShell.
-4. Launch GreenVita and complete device-code sign-in if prompted.
+4. Launch greenvita-51 and complete device-code sign-in if prompted.
 
 > [!IMPORTANT]
 > Enable **Unsafe Homebrew** in HENkaku Settings. GreenVita needs access to the
 > Vita hardware video-decoder module.
 
-## Gallery (0.5.49)
+## Gallery
 
-Select **Gallery** below Cloud and Home after signing in. It shows GreenVita PNG
+Select **Gallery** below Cloud and Home after signing in. It shows greenvita-51 PNG
 screenshots and MKV recordings in this installation’s `recordings` directory.
 Use the D-pad or touch. Up from the top row selects the filters. X opens an item
 or toggles video playback, left and right change items, and Circle returns.
@@ -79,7 +75,7 @@ overflows can also cause freezes, even with minimal packet loss.
 
 ## Settings
 
-All settings are saved in `ux0:data/xcloud-rust/settings.json`.
+All settings are saved in `ux0:data/greenvita-lab/settings.json`.
 
 ### Settings screen
 
@@ -92,10 +88,10 @@ All settings are saved in `ux0:data/xcloud-rust/settings.json`.
 | Controls | Swap bumpers and triggers (all games) | The same swap for every stream, home included. |
 | | Capture PS button | Tap = Xbox guide. Hold until the on-screen bar turns blue (0.4 s), then let go = Vita home screen; keep holding = the Vita's Quick Menu. Off (default) = the PS button behaves as usual. |
 | | Quick menu: SELECT + START / SELECT + PS | The button combo that opens the in-stream menu: hold SELECT, then press the second button (it is not sent to the game). SELECT on its own always goes to the game as View, held for as long as you hold it (scoreboards, action menus). SELECT + PS can be picked only while Capture PS button is on; with capture off, SELECT + START applies. The connecting screen shows the combo that applies and whether PS is captured. |
-| Video | Bitrate cap | Applies on the next connection. Home uses the lower of 5000 kbps and your limit. None removes the limit for cloud only. |
+| Video | Bitrate cap | Applies on the next connection. Balance uses the lower of 5000 kbps and your limit. None removes the limit for cloud only. |
 | | Loss repair: Auto / Off | Auto briefly holds a damaged frame (up to ~45 ms) while lost packets are resent, only when resends arrive in time on your connection; Off shows the damage and waits for a keyframe. Live. |
 | Indicators | Off / FPS, network and battery / Full | Live statistics. |
-| Quick menu | Recording | Save game video, audio and an optional indicator subtitle track to MKV in `ux0:data/xcloud-rust/recordings`. Tap REC again to stop early. Each clip ends automatically after 30 seconds. The next recording starts a new file. The camera button saves a PNG. Wait for the Gallery confirmation before closing the app. |
+| Quick menu | Recording | Save game video, audio and an optional indicator subtitle track to MKV in `ux0:data/greenvita-lab/recordings`. Tap REC again to stop early. Each clip ends automatically after 30 seconds. The next recording starts a new file. The camera button saves a PNG. Wait for the Gallery confirmation before closing the app. |
 
 ### Advanced settings
 
@@ -111,14 +107,13 @@ Unreadable files are kept as `settings.invalid.json`. Lab-only keys are ignored.
 | `low_delay_mode` | `2` | Decoder low-delay mode. `2` = the hardware decoder hands out each picture as soon as it is decoded instead of holding 5 back: about 72 ms less delay (measured). `-1` = off (the decoder's normal 5-picture hold). `4` is partial, `6` behaves like `2`. Needs `videodec_config` `2`. Next stream start. See [docs/DECODER-LOW-DELAY.md](docs/DECODER-LOW-DELAY.md). |
 | `videodec_config` | `2` | Puts the decoder in the mode that accepts `low_delay_mode`; leave at `2`. `-1` = not called. Next stream start. |
 | `burst_queue` | `0` | `1` = absorb bursts with a deeper decode queue instead of skipping ahead. |
-| `validation_metrics` | `false` | Opt in to numeric session measurements. |
 
 ## Diagnostics
 
-Diagnostic traces are off by default. Set `"validation_metrics": true` for a
-local comparison. Close the stream normally to save `ux0:data/xcloud-rust/metrics.csv`.
-Up to three previous sessions are retained. Remove the key to disable future collection.
-Keep existing data private, especially files from earlier versions.
+The fork saves local session measurements when you close the stream normally.
+The latest CSV is `ux0:data/greenvita-lab/metrics.csv`, with up to three previous
+sessions. The gallery writes numeric playback timings to `gallery-playback.txt`
+after a completed clip. Keep diagnostics private.
 
 ## Build
 
@@ -170,7 +165,7 @@ for its complete command reference.
 
 ### 3. Build the VPK
 
-From the GreenVita repository:
+From the greenvita-51 checkout:
 
 ```sh
 make vpk
@@ -179,7 +174,7 @@ make vpk
 The Makefile supplies the required Vita Rust flags. The resulting package is:
 
 ```text
-target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
 ```
 
 <details>
@@ -215,7 +210,7 @@ leave its FTP server running.
 make upload-vpk VITA_IP=192.168.0.103
 ```
 
-This uploads the package to `ux0:/data/green-vita.vpk`; it does not install it.
+This uploads the package to `ux0:/data/greenvita-51.vpk`; it does not install it.
 Open VitaShell and install that file once. To choose another upload directory:
 
 ```sh

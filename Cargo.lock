@@ -829,7 +829,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "green-vita"
+name = "greenvita-51"
 version = "0.5.55"
 dependencies = [
  "ab_glyph",

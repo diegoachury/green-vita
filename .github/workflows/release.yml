@@ -80,17 +80,17 @@ jobs:
           # container builds.
           export GIT_SHA="${GITHUB_SHA:0:7}"
           export BUILD_TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          grep -qx 'title_id = "GREENVITA"' Cargo.toml
-          grep -qx 'title_name = "GreenVita"' Cargo.toml
+          grep -qx 'title_id = "GVLAB0001"' Cargo.toml
+          grep -qx 'title_name = "greenvita-51"' Cargo.toml
           cargo vita build vpk --release
-          python3 tools/check-release.py target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+          python3 tools/check-release.py target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
 
       - name: Upload test VPK
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: green-vita-test-${{ github.run_number }}
-          path: target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+          name: greenvita-51-test-${{ github.run_number }}
+          path: target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
           if-no-files-found: error
           retention-days: 14
 
@@ -98,8 +98,8 @@ jobs:
         if: github.event_name != 'workflow_dispatch' && steps.release.outputs.exists == 'false'
         uses: actions/upload-artifact@v4
         with:
-          name: green-vita-${{ steps.version.outputs.version }}
-          path: target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+          name: greenvita-51-${{ steps.version.outputs.version }}
+          path: target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk
           if-no-files-found: error
 
       - name: Create GitHub release
@@ -107,7 +107,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.version }}
-          name: GreenVita ${{ steps.version.outputs.version }}
+          name: greenvita-51 ${{ steps.version.outputs.version }}
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
-          files: target/armv7-sony-vita-newlibeabihf/release/green-vita.vpk
+          files: target/armv7-sony-vita-newlibeabihf/release/greenvita-51.vpk

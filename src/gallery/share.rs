@@ -148,6 +148,7 @@ fn serve(
     start: Instant,
 ) -> io::Result<u8> {
     let end = start + Duration::from_secs(120);
+    let brand = crate::identity::NAME;
     let root = format!("/{key}");
     let fetch = format!("{root}/file");
     while Instant::now() < end && !cancel.load(Acquire) {
@@ -163,7 +164,7 @@ fn serve(
         let p = path(&mut socket, cancel, end);
         if p.as_ref() == Some(&root) {
             let page = format!(
-                "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>GreenVita</title><body style='background:#101514;color:white;text-align:center;font:20px system-ui;padding:12vh 10px'><h2>GreenVita</h2><p>{}</p><br><a style='color:#052820;background:#61e995;padding:16px;border-radius:20px' href='{fetch}'>{button}</a></body>",
+                "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{brand}</title><body style='background:#101514;color:white;text-align:center;font:20px system-ui;padding:12vh 10px'><h2>{brand}</h2><p>{}</p><br><a style='color:#052820;background:#61e995;padding:16px;border-radius:20px' href='{fetch}'>{button}</a></body>",
                 if video { "MKV" } else { "PNG" }
             );
             let _=send(&mut socket,format!("HTTP/1.1 200 OK\r\n{HEAD}Content-Type: text/html; charset=utf-8\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\nContent-Length: {}\r\n\r\n{page}",page.len()).as_bytes(),cancel);
@@ -189,7 +190,7 @@ fn serve(
         drop(listener);
         let len = file.metadata()?.len();
         let ext = if video { "mkv" } else { "png" };
-        send(&mut socket,format!("HTTP/1.1 200 OK\r\n{HEAD}Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"GreenVita.{ext}\"\r\nContent-Length: {len}\r\n\r\n").as_bytes(),cancel)?;
+        send(&mut socket,format!("HTTP/1.1 200 OK\r\n{HEAD}Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{brand}.{ext}\"\r\nContent-Length: {len}\r\n\r\n").as_bytes(),cancel)?;
         let mut remain = len;
         let mut buf = vec![0; 32768];
         while remain > 0 {
