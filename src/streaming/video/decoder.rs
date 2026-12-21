@@ -70,7 +70,7 @@ struct AvcdecLibrary {
 }
 
 impl AvcdecLibrary {
-    fn initialize(width: u32, height: u32, live: bool) -> Result<Self> {
+    fn initialize(width: u32, height: u32) -> Result<Self> {
         let module_loaded = unsafe {
             let loaded_before = sceSysmoduleIsLoaded(SCE_SYSMODULE_AVCDEC);
             let ret = sceSysmoduleLoadModule(SCE_SYSMODULE_AVCDEC);
@@ -95,9 +95,7 @@ impl AvcdecLibrary {
             numOfRefFrames: AVCDEC_NUM_REF_FRAMES,
             numOfStreams: 1,
         };
-        if live {
-            apply_videodec_config();
-        }
+        apply_videodec_config();
         let ret = unsafe { sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init_info) };
         if ret < 0 {
             if module_loaded {
@@ -107,9 +105,7 @@ impl AvcdecLibrary {
             }
             bail!("sceVideodecInitLibrary failed: {ret:#x}");
         }
-        if live {
-            apply_low_delay_mode();
-        }
+        apply_low_delay_mode();
 
         Ok(Self { module_loaded })
     }
@@ -222,20 +218,10 @@ impl HwVideoDecoder {
     }
 
     pub fn new(config: DecoderConfig) -> Result<Self> {
-        Self::create(config, true)
-    }
-
-    /// File playback can pipeline pictures. Never inherit the previous live
-    /// session's synchronous low-delay flags or modify its configuration.
-    pub(super) fn for_gallery(config: DecoderConfig) -> Result<Self> {
-        Self::create(config, false)
-    }
-
-    fn create(config: DecoderConfig, live: bool) -> Result<Self> {
         let (pixel_format, bytes_per_pixel) =
             (SCE_AVCDEC_PIXELFORMAT_RGBA8888 as u32, RGBA8888_BYTES_PER_PIXEL);
         unsafe {
-            let library = AvcdecLibrary::initialize(config.decode_width, config.decode_height, live)?;
+            let library = AvcdecLibrary::initialize(config.decode_width, config.decode_height)?;
 
             let query = SceAvcdecQueryDecoderInfo {
                 horizontal: config.decode_width,

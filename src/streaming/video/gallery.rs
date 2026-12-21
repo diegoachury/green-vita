@@ -16,7 +16,7 @@ pub(crate) struct LocalDecoder {
 }
 impl LocalDecoder {
     pub fn new() -> Result<Self> {
-        let decoder = HwVideoDecoder::for_gallery(DecoderConfig {
+        let decoder = HwVideoDecoder::new(DecoderConfig {
             decode_width: 1280,
             decode_height: 720,
             output_width: W as u32,
