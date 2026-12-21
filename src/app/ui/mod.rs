@@ -43,6 +43,7 @@ pub fn build_ui(
         AppState::WaitingForDeviceAuthorization { .. } => {
             screens::token_setup::show(ctx, app);
         }
+        AppState::Gallery(g) => screens::gallery::show(ctx, app, g, &mut commands),
         AppState::ModeSelect { .. } => {
             screens::mode_select::show(ctx, app, &mut commands);
         }

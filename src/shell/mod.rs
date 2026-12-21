@@ -123,6 +123,13 @@ pub async fn run(mut app: App) -> Result<()> {
             if matches!(&event, Event::AppWillEnterBackground { .. }
                 | Event::AppDidEnterBackground { .. } | Event::Quit { .. }
                 | Event::AppTerminating { .. })
+                && let AppState::Gallery(g) = &mut app.state
+            {
+                g.suspend();
+            }
+            if matches!(&event, Event::AppWillEnterBackground { .. }
+                | Event::AppDidEnterBackground { .. } | Event::Quit { .. }
+                | Event::AppTerminating { .. })
                 && let Some(stream) = app.state.streaming()
             {
                 stream.recording.stop();
@@ -320,6 +327,9 @@ pub async fn run(mut app: App) -> Result<()> {
         }
 
         app.tick().await?;
+        if let AppState::Gallery(g) = &mut app.state {
+            g.tick(&egui_ctx, &mut audio_renderer);
+        }
         if let Some(streaming) = app.state.streaming_mut() {
             audio_renderer.submit_packets(streaming.take_audio_packets());
         }

@@ -26,6 +26,7 @@ pub(crate) enum AppState {
         job: JoinHandle<Result<MsalAuth>>,
     },
     LoadingCredentials(JoinHandle<Result<CredentialsLoadResult>>),
+    Gallery(Box<crate::gallery::Gallery>),
     ModeSelect {
         selected: usize,
     },
@@ -144,6 +145,7 @@ impl App {
             }
             AppState::TitleList { .. } => self.pump_title_details().await?,
             AppState::LanguageSelect { .. }
+            | AppState::Gallery(_)
             | AppState::ModeSelect { .. }
             | AppState::ConsoleList { .. }
             | AppState::Settings { .. }

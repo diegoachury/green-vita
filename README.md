@@ -49,6 +49,25 @@ You need a homebrew-enabled PS Vita with VitaShell and a Microsoft account:
 > Enable **Unsafe Homebrew** in HENkaku Settings. GreenVita needs access to the
 > Vita hardware video-decoder module.
 
+## Gallery (0.5.49)
+
+Select **Gallery** below Cloud and Home after signing in. It shows GreenVita PNG
+screenshots and MKV recordings in this installation’s `recordings` directory.
+Use the D-pad or touch. Up from the top row selects the filters. X opens an item
+or toggles video playback, left and right change items, and Circle returns.
+Use Down then X to share a video. Tap the picture to hide or restore controls.
+
+For Wi-Fi sharing, use a trusted private network. Scan the QR code within two
+minutes, tap Download on your phone, then approve once on the Vita. The link
+gives access to one file. Return to cancel. Local HTTP is unencrypted.
+The download is the original PNG or MKV. A phone may need a separate MKV player.
+No Bluetooth file transfer or cloud upload is included.
+
+Video preview is for this app’s H.264 and Opus recordings. It targets up to
+30 image updates per second at 480 × 272. Preview omits the optional indicator
+subtitles. Downloads keep the original resolution, frame rate and tracks.
+See the [design and test plan](docs/features/galeria/plan.md).
+
 ## Optional network testing
 
 [Wi-Fi Turbo for PS Vita](https://github.com/juanjsebgarcia/vita-turbo-wifi) is an

@@ -1,4 +1,5 @@
 mod decoder;
+pub(crate) mod gallery;
 pub(crate) mod drain;
 pub(crate) mod hud_overlay;
 pub(crate) mod bar;

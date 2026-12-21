@@ -62,14 +62,14 @@ unsafe extern "C" {
     fn opus_decoder_get_size(channels: i32) -> i32;
 }
 
-struct NativeOpusDecoder {
+pub(crate) struct NativeOpusDecoder {
     state: NonNull<OpusDecoderState>,
 }
 
 unsafe impl Send for NativeOpusDecoder {}
 
 impl NativeOpusDecoder {
-    fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let mut error = OPUS_OK;
         // SAFETY: libopus initializes and exclusively owns the returned opaque decoder state.
         let state =
@@ -83,6 +83,14 @@ impl NativeOpusDecoder {
         }
         let state = NonNull::new(state).context("libopus returned a null decoder")?;
         Ok(Self { state })
+    }
+
+    #[cfg(target_os = "vita")]
+    pub(crate) fn clip_pcm(&mut self, packet: &[u8]) -> Result<Vec<i16>> {
+        let mut pcm = vec![0; MAX_OPUS_FRAME_SAMPLES_PER_CHANNEL * AUDIO_CHANNELS];
+        let samples = self.decode(packet, &mut pcm)?;
+        pcm.truncate(samples * AUDIO_CHANNELS);
+        Ok(pcm)
     }
 
     fn decode(&mut self, packet: &[u8], pcm: &mut [i16]) -> Result<usize> {
@@ -223,6 +231,22 @@ impl AudioRenderer {
             block: 0,
             quiet_since: None,
         })
+    }
+
+    #[cfg(target_os = "vita")]
+    pub(crate) fn clip(&mut self, frames: Vec<Vec<i16>>, paused: bool, reset: bool) {
+        if reset {
+            self.queue.pause();
+            self.queue.clear();
+            self.started = false;
+        }
+        for samples in frames {
+            if self.queue.size() > AUDIO_BYTES_PER_SECOND / 5 {
+                self.queue.clear();
+            }
+            let _ = self.queue.queue_audio(&samples);
+        }
+        if paused { self.queue.pause() } else { self.queue.resume() }
     }
 
     pub fn submit_packets(&mut self, packets: Vec<Bytes>) {

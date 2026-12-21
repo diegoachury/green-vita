@@ -89,7 +89,7 @@ pub(crate) fn show(ctx: &egui::Context, app: &App) {
 }
 
 /// Draws a QR code's module grid as plain filled rects (not an SDL texture blit).
-fn draw_qr(ui: &mut egui::Ui, verification_uri: &str, target_size: f32) {
+pub(super) fn draw_qr(ui: &mut egui::Ui, verification_uri: &str, target_size: f32) {
     const QUIET_ZONE_MODULES: u32 = 2;
     let cache_id = egui::Id::new("device_code_qr");
     let cached = ui.ctx().data_mut(|data| {

@@ -6,7 +6,7 @@ use crate::{App, AppCommand, AppState, InputCommand, StreamKind};
 use anyhow::Result;
 
 const OPTIONS: [StreamKind; 2] = [StreamKind::Cloud, StreamKind::Home];
-const OPTION_COUNT: usize = OPTIONS.len();
+const OPTION_COUNT: usize = OPTIONS.len() + 1;
 
 pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand>) {
     let AppState::ModeSelect { selected } = &app.state else {
@@ -21,20 +21,19 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, commands: &mut Vec<AppCommand
         show_header_row(ui, app, theme, &i18n, None);
         ui.separator();
         ui.vertical_centered(|ui| {
-            ui.add_space(28.0);
-            ui.set_max_width(420.0);
-            for (index, kind) in OPTIONS.into_iter().enumerate() {
-                if mode_card(ui, theme, &i18n, kind, selected == index) {
-                    if selected != index {
-                        commands.push(if index > selected {
-                            InputCommand::MoveDown.into()
-                        } else {
-                            InputCommand::MoveUp.into()
-                        });
-                    }
-                    commands.push(InputCommand::Confirm.into());
+            ui.add_space(14.0);
+            ui.set_max_width(445.0);
+            for index in 0..OPTION_COUNT {
+                if mode_card(
+                    ui,
+                    theme,
+                    &i18n,
+                    OPTIONS.get(index).copied(),
+                    selected == index,
+                ) {
+                    commands.push(AppCommand::Choose(index));
                 }
-                ui.add_space(18.0);
+                ui.add_space(12.0);
             }
         });
     });
@@ -44,18 +43,17 @@ fn mode_card(
     ui: &mut egui::Ui,
     theme: Theme,
     i18n: &I18n,
-    kind: StreamKind,
+    kind: Option<StreamKind>,
     selected: bool,
 ) -> bool {
     let (title_key, subtitle_key) = match kind {
-        StreamKind::Cloud => ("settings-cloud", "mode-select-cloud-subtitle"),
-        StreamKind::Home => ("settings-home", "mode-select-home-subtitle"),
+        None => ("gallery-title", "gallery-sub"),
+        Some(StreamKind::Cloud) => ("settings-cloud", "mode-select-cloud-subtitle"),
+        Some(StreamKind::Home) => ("settings-home", "mode-select-home-subtitle"),
     };
 
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 110.0),
-        egui::Sense::click(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 88.0), egui::Sense::click());
 
     if ui.is_rect_visible(rect) {
         let fill = if selected {
@@ -78,7 +76,25 @@ fn mode_card(
                 egui::StrokeKind::Inside,
             );
         }
-        let max_width = rect.width() - 28.0;
+        if kind.is_none() {
+            let pos = rect.left_center() + egui::vec2(25.0, -10.0);
+            let color = if selected {
+                egui::Color32::WHITE
+            } else {
+                theme.highlight
+            };
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(pos, egui::vec2(14.0, 8.0)),
+                3.0,
+                color,
+            );
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(pos + egui::vec2(0.0, 4.0), egui::vec2(30.0, 19.0)),
+                3.0,
+                color,
+            );
+        }
+        let max_width = rect.width() - if kind.is_none() { 116.0 } else { 28.0 };
         crate::app::ui::widgets::fitted_text(
             ui.painter(),
             rect.center() - egui::vec2(0.0, 14.0),
@@ -112,8 +128,13 @@ impl App {
             InputCommand::MoveDown => *selected = move_next(*selected, OPTION_COUNT),
             InputCommand::MoveLeft | InputCommand::MoveRight => {}
             InputCommand::Confirm => {
-                let kind = OPTIONS[*selected];
-                self.choose_stream_kind(kind)?;
+                if let Some(kind) = OPTIONS.get(*selected) {
+                    self.choose_stream_kind(*kind)?;
+                } else {
+                    self.set_state(AppState::Gallery(Box::new(crate::gallery::Gallery::new(
+                        self.gallery_filter,
+                    ))));
+                }
             }
             InputCommand::Back => {}
         }

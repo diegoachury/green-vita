@@ -63,7 +63,11 @@ impl SdlEguiPainter {
 
         canvas.set_clip_rect(None);
         for texture_id in &textures_delta.free {
-            self.textures.remove(texture_id);
+            if let Some(old) = self.textures.remove(texture_id) {
+                // unsafe_textures delegates destruction to us. The owner canvas
+                // is live and this ID is no longer referenced by egui.
+                unsafe { old.texture.destroy() };
+            }
             self.pending_textures.remove(texture_id);
         }
         self.pending_order
@@ -166,7 +170,7 @@ impl SdlEguiPainter {
                 )
                 .map_err(anyhow::Error::msg)
                 .context("failed to upload SDL egui texture")?;
-            textures.insert(
+            let replaced = textures.insert(
                 texture_id,
                 SdlEguiTexture {
                     texture,
@@ -176,6 +180,10 @@ impl SdlEguiPainter {
                     ),
                 },
             );
+            if let Some(old) = replaced {
+                // SAFETY: same live canvas as above, with a unique retired texture.
+                unsafe { old.texture.destroy() };
+            }
             return Ok(());
         }
 

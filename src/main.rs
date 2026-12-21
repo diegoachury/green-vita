@@ -15,6 +15,7 @@ mod api_xbox;
 mod app;
 mod i18n;
 mod identity;
+mod gallery;
 mod input;
 mod jobs;
 mod latency_test;  // <-- added

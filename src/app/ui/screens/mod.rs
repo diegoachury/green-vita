@@ -4,6 +4,7 @@ pub mod console_list;
 pub mod error;
 pub mod language_select;
 pub mod mode_select;
+pub mod gallery;
 pub mod paused_overlay;
 pub mod settings;
 pub mod signing_in;

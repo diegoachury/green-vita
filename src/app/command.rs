@@ -5,6 +5,8 @@ use anyhow::Result;
 
 #[derive(Clone, PartialEq)]
 pub enum AppCommand {
+    Choose(usize),
+    Gallery(crate::gallery::Action),
     Input(InputCommand),
     Menu(header::Command),
     Navigate(NavigationCommand),
@@ -86,6 +88,13 @@ impl From<title_list::Command> for AppCommand {
 impl App {
     pub async fn handle_command(&mut self, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::Choose(n) => {
+                if let AppState::ModeSelect { selected } = &mut self.state {
+                    *selected = n.min(2);
+                    self.handle_mode_select_input(InputCommand::Confirm)?;
+                }
+            }
+            AppCommand::Gallery(action) => self.gallery_action(action),
             AppCommand::Input(command) => self.handle_input_command(command).await?,
             AppCommand::Menu(command) => self.handle_menu_command(command)?,
             AppCommand::Navigate(command) => self.handle_navigation_command(command)?,
@@ -95,7 +104,19 @@ impl App {
         Ok(())
     }
 
+    fn gallery_action(&mut self, action: crate::gallery::Action) {
+        if let AppState::Gallery(g) = &mut self.state {
+            let exit = g.act(action, &crate::i18n::I18n::new(self.settings.locale));
+            self.gallery_filter = g.filter;
+            if exit { self.set_state(AppState::ModeSelect { selected: 2 }); }
+        }
+    }
+
     async fn handle_input_command(&mut self, command: InputCommand) -> Result<()> {
+        if let AppState::Gallery(g) = &mut self.state {
+            if let Some(action) = g.key(command) { self.gallery_action(action); }
+            return Ok(());
+        }
         if self.menu.open {
             return self.handle_menu_input(command);
         }

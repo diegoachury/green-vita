@@ -29,6 +29,7 @@ pub(crate) struct TitleInitialOverlay {
 }
 
 pub struct App {
+    gallery_filter: usize,
     pub settings: Settings,
     pub(crate) lab_next_kbps: u32,
     /// Suggested cap the player accepted for the next home connection, 0 = none.
@@ -87,6 +88,7 @@ impl App {
         let service = Service::new(settings.locale.as_str());
 
         let mut app = Self {
+            gallery_filter: 0,
             lab_next_kbps: 0,
             next_cap_kbps: 0,
             service,

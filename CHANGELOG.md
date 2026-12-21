@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.49 (local gallery build)
+
+- Browse local photos and recordings from the mode selector, filter by media
+  type, open PNGs and play recorded clips with pause and resume.
+- Share one original through a temporary QR link on trusted private Wi-Fi,
+  with explicit confirmation before the transfer.
+- Keep the existing title ID, session, settings and recording folder.
+  Vita playback and phone interoperability still require device verification.
+
 ## 0.5.48 (local build)
 
 - Home streaming uses Balance with TWCC, safe recovery and up to 5000 kbps.
