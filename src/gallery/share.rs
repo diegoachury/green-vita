@@ -202,3 +202,28 @@ fn serve(
     }
     Ok(EXPIRED)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn expired_link_closes_without_accepting_requests() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        let result = serve(
+            listener,
+            "test",
+            "download",
+            file,
+            false,
+            &AtomicU8::new(READY),
+            &AtomicBool::new(false),
+            Instant::now() - Duration::from_secs(121),
+        )
+        .unwrap();
+        assert_eq!(result, EXPIRED);
+        assert!(TcpStream::connect(addr).is_err());
+    }
+}

@@ -45,7 +45,7 @@ fn button(ui: &mut Ui, r: Rect, s: &str, selected: bool, a: A, cmd: &mut Vec<App
     );
     if selected {
         ui.painter()
-            .rect_stroke(r, 12., Stroke::new(1.6, GREEN), StrokeKind::Inside);
+            .rect_stroke(r, 12., Stroke::new(1.6_f32, GREEN), StrokeKind::Inside);
     }
     label(ui, r, s, 17., WHITE);
     hit(ui, r, a, cmd)
@@ -60,7 +60,7 @@ fn arrow(ui: &mut Ui, r: Rect, right: bool, a: A, cmd: &mut Vec<AppCommand>) {
     for y in [-8., 8.] {
         ui.painter().line_segment(
             [c + vec2(dir * 4., 0.), c + vec2(-dir * 4., y)],
-            Stroke::new(2.4, GREEN),
+            Stroke::new(2.4_f32, GREEN),
         );
     }
     hit(ui, r, a, cmd);
@@ -164,8 +164,12 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, g: &Gallery, cmd: &mut Vec<Ap
                 ui.painter()
                     .rect_filled(r, 18., if on { WHITE } else { DARK });
                 if g.tabs && on {
-                    ui.painter()
-                        .rect_stroke(r, 18., Stroke::new(3., GREEN), StrokeKind::Outside);
+                    ui.painter().rect_stroke(
+                        r,
+                        18.,
+                        Stroke::new(3.0_f32, GREEN),
+                        StrokeKind::Outside,
+                    );
                 }
                 label(ui, r, &i.text(key), 16., if on { DARK } else { WHITE });
                 hit(ui, r, A::Filter(n), cmd);
@@ -245,7 +249,7 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, g: &Gallery, cmd: &mut Vec<Ap
                     ui.painter().rect_stroke(
                         r.expand(1.),
                         5.,
-                        Stroke::new(3., GREEN),
+                        Stroke::new(3.0_f32, GREEN),
                         StrokeKind::Inside,
                     );
                 }
