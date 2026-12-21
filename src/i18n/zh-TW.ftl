@@ -146,6 +146,7 @@ gallery-videos = 影片
 gallery-empty = 遊戲時使用相機或 REC 儲存畫面。
 gallery-error = 無法開啟或傳送檔案
 gallery-play = 播放
+gallery-resume = 繼續播放
 gallery-pause = 暫停
 gallery-share = 透過 Wi-Fi 分享
 gallery-download = 下載

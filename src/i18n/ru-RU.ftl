@@ -146,6 +146,7 @@ gallery-videos = Видео
 gallery-empty = Используйте камеру или REC во время игры для первого снимка.
 gallery-error = Не удалось открыть или отправить файл
 gallery-play = Смотреть
+gallery-resume = Продолжить
 gallery-pause = Пауза
 gallery-share = Поделиться по Wi-Fi
 gallery-download = Скачать

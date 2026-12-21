@@ -1,6 +1,7 @@
 mod catalog;
 mod media;
 mod mkv;
+mod playback;
 pub(crate) mod share;
 use crate::{InputCommand as Key, i18n::I18n, streaming::audio::AudioRenderer};
 use catalog::Item;
@@ -52,10 +53,10 @@ impl Gallery {
             .name("gv-media".into())
             .stack_size(256 * 1024)
             .spawn(|| {
-                catalog::scan(
-                    std::path::Path::new(crate::identity::data_path!("/recordings")),
-                    crate::identity::NAME,
-                )
+                let dir = std::path::Path::new(crate::identity::data_path!("/recordings"));
+                // Vita can report an unclassified error when opening a missing directory.
+                std::fs::create_dir_all(dir)?;
+                catalog::scan(dir, crate::identity::NAME)
             })
             .ok();
         Self {
@@ -114,9 +115,18 @@ impl Gallery {
     pub fn suspend(&mut self) {
         self.sending = None;
         self.offline = false;
-        self.audio_reset = true;
         if self.running() {
-            self.stop()
+            self.pause(true);
+        } else {
+            self.audio_reset = true;
+        }
+    }
+    fn pause(&mut self, paused: bool) {
+        if let Some(job) = self.job.as_ref().filter(|j| j.play) {
+            job.pause(paused);
+            self.paused = paused;
+            self.controls = true;
+            self.focus_share = false;
         }
     }
     fn select(&mut self, pos: usize) {
@@ -240,8 +250,7 @@ impl Gallery {
             Action::Controls => self.controls = !self.controls,
             Action::Toggle if self.detail && self.items[self.current()].video => {
                 if self.running() {
-                    self.paused = !self.paused;
-                    self.job.as_ref().unwrap().pause(self.paused);
+                    self.pause(!self.paused);
                 } else {
                     self.stop();
                     self.ms = 0;
@@ -295,17 +304,23 @@ impl Gallery {
             self.audio_reset = false
         }
         if let Some(j) = &self.job {
+            // Keep pending pixels, PCM and even EOF in the worker while paused.
+            // A decode already underway must not advance the visible frame.
+            if j.play && self.paused {
+                audio.clip(vec![], true, false);
+                return;
+            }
             let id = j.id;
             let out = j.poll();
             if let Some(d) = out.duration {
                 self.durations.insert(id, d);
             }
             if j.play {
-                audio.clip(out.sound, self.paused, false)
+                self.ms = self.ms.max(out.ms);
+                audio.clip(out.sound, false, false)
             }
             if let Some(image) = out.image {
                 if self.detail {
-                    self.ms = out.ms;
                     if let Some(tex) = self.poster.as_mut().filter(|t| t.size() == image.size) {
                         tex.set_partial([0, 0], image, TextureOptions::LINEAR);
                     } else {

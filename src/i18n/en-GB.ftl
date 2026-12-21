@@ -149,6 +149,7 @@ gallery-videos = Videos
 gallery-empty = Use the camera or REC during play to save your first capture.
 gallery-error = Unable to open or transfer this file
 gallery-play = Play
+gallery-resume = Resume
 gallery-pause = Pause
 gallery-share = Share over Wi-Fi
 gallery-download = Download

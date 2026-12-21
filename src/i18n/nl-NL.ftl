@@ -146,6 +146,7 @@ gallery-videos = Video’s
 gallery-empty = Gebruik de camera of REC tijdens het spelen voor je eerste opname.
 gallery-error = Kan bestand niet openen of versturen
 gallery-play = Afspelen
+gallery-resume = Hervatten
 gallery-pause = Pauze
 gallery-share = Delen via wifi
 gallery-download = Downloaden

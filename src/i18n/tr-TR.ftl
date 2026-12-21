@@ -146,6 +146,7 @@ gallery-videos = Videolar
 gallery-empty = İlk kayıt için oyunda kamerayı veya REC düğmesini kullan.
 gallery-error = Dosya açılamadı veya gönderilemedi
 gallery-play = Oynat
+gallery-resume = Devam et
 gallery-pause = Duraklat
 gallery-share = Wi-Fi ile paylaş
 gallery-download = İndir

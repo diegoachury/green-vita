@@ -11,7 +11,6 @@ use std::{
         atomic::{AtomicBool, Ordering::*},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
 };
 
 #[derive(Default)]
@@ -27,7 +26,7 @@ pub struct Output {
 struct Shared {
     out: Mutex<Output>,
     stop: AtomicBool,
-    pause: AtomicBool,
+    playback: super::playback::Playback,
 }
 pub struct Job {
     pub id: usize,
@@ -69,12 +68,13 @@ impl Job {
         std::mem::take(&mut *self.inner.out.lock().unwrap())
     }
     pub fn pause(&self, p: bool) {
-        self.inner.pause.store(p, Release)
+        self.inner.playback.pause(p)
     }
 }
 impl Drop for Job {
     fn drop(&mut self) {
         self.inner.stop.store(true, Release);
+        self.inner.playback.stop();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -112,7 +112,6 @@ fn video(item: &Item, detail: bool, play: bool, state: &Shared) -> Result<()> {
     } else {
         None
     };
-    let mut start = None;
     let mut shown = false;
     let mut last_image = 0;
     let mut packets = 0;
@@ -121,19 +120,8 @@ fn video(item: &Item, detail: bool, play: bool, state: &Shared) -> Result<()> {
         packets += 1;
         ensure!(shown || packets <= 120);
         let ms = packet.ms();
-        if play {
-            let clock = start.get_or_insert_with(Instant::now);
-            while state.pause.load(Acquire) || clock.elapsed().as_millis() + 12 < ms as u128 {
-                if state.stop.load(Acquire) {
-                    return Ok(());
-                }
-                let now = Instant::now();
-                let frozen = state.pause.load(Acquire);
-                thread::sleep(Duration::from_millis(if frozen { 12 } else { 3 }));
-                if frozen {
-                    *clock += now.elapsed()
-                }
-            }
+        if play && !state.playback.wait_for(ms) {
+            return Ok(());
         }
         match packet {
             Packet::Video(_, data) => {
@@ -143,7 +131,7 @@ fn video(item: &Item, detail: bool, play: bool, state: &Shared) -> Result<()> {
                 // Keep decoder references intact. Limit CPU readback and UI uploads to 30 Hz.
                 if shown
                     && (ms < last_image + 32
-                        || start.is_some_and(|t| t.elapsed().as_millis() > ms as u128 + 160)
+                        || state.playback.elapsed().as_millis() > ms as u128 + 160
                             && ms < last_image + 250)
                 {
                     continue;
@@ -152,7 +140,7 @@ fn video(item: &Item, detail: bool, play: bool, state: &Shared) -> Result<()> {
                 let im = egui::ColorImage::from_rgba_unmultiplied([w, h], &decoder.pixels(w, h));
                 let mut out = state.out.lock().unwrap();
                 out.image = Some(im);
-                out.ms = ms;
+                out.ms = out.ms.max(ms);
                 last_image = ms;
                 shown = true;
                 if !play {
@@ -164,6 +152,9 @@ fn video(item: &Item, detail: bool, play: bool, state: &Shared) -> Result<()> {
                     let pcm = a.clip_pcm(&bytes)?;
                     let mut out = state.out.lock().unwrap();
                     if out.sound.len() < 10 {
+                        // The recorder can omit damaged pictures until the next
+                        // keyframe. The playhead still follows the audible track.
+                        out.ms = out.ms.max(ms);
                         out.sound.push(pcm)
                     }
                 }

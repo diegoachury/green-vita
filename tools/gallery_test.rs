@@ -1,4 +1,6 @@
 //! rustc --edition=2024 --test tools/gallery_test.rs -o /tmp/gallery-tests
+#[path = "../src/gallery/playback.rs"]
+mod playback;
 #[path = "../src/gallery/catalog.rs"]
 mod catalog;
 #[path = "../src/gallery/mkv.rs"]

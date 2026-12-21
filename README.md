@@ -55,7 +55,9 @@ Select **Gallery** below Cloud and Home after signing in. It shows GreenVita PNG
 screenshots and MKV recordings in this installation’s `recordings` directory.
 Use the D-pad or touch. Up from the top row selects the filters. X opens an item
 or toggles video playback, left and right change items, and Circle returns.
-Use Down then X to share a video. Tap the picture to hide or restore controls.
+Pause holds the current picture and audio. Tap Resume or press X to continue.
+Switching to LiveArea pauses the open video. Closing the player or leaving
+the app completely ends playback. Use Down then X to share a video. Tap the picture to hide or restore controls.
 
 For Wi-Fi sharing, use a trusted private network. Scan the QR code within two
 minutes, tap Download on your phone, then approve once on the Vita. The link

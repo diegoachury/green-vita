@@ -121,7 +121,9 @@ pub(crate) fn show(ctx: &egui::Context, app: &App, g: &Gallery, cmd: &mut Vec<Ap
                     button(
                         ui,
                         rect(98., 365., 178., 43.),
-                        &i.text(if g.running() && !g.paused {
+                        &i.text(if g.paused {
+                            "gallery-resume"
+                        } else if g.running() {
                             "gallery-pause"
                         } else {
                             "gallery-play"
