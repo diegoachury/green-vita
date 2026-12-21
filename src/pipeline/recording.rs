@@ -202,8 +202,10 @@ impl Unit {
 pub(crate) struct VideoTap {
     pub(crate) feed: Feed,
     headers: Headers,
-    /// The last frame the queue took.
-    taken: Option<Unit>,
+    /// Last 32 accepted frames. A late retransmission can arrive several
+    /// frames later. Only exact RTP timestamp + contained sequence ranges
+    /// prove that the recording already has every packet of the copy.
+    accepted: std::collections::VecDeque<Unit>,
     /// Packets without payload received after the last frame seen.
     padding: Vec<u16>,
     /// Timestamp of the newest loss no IDR has repaired yet.
@@ -214,6 +216,15 @@ pub(crate) struct VideoTap {
 }
 
 impl VideoTap {
+    fn remember(&mut self, unit: Unit) {
+        if self.accepted.len() == 32 {
+            self.accepted.pop_front();
+        }
+        self.accepted.push_back(unit);
+    }
+    fn recorded(&self, unit: &Unit) -> bool {
+        self.accepted.iter().rev().any(|frame| frame.holds(unit))
+    }
     /// Frames can reach the queue.
     pub(crate) fn listening(&self) -> bool {
         matches!(self.feed.0.state.load(Acquire), ARMED | WRITING)
@@ -230,7 +241,7 @@ impl VideoTap {
     }
     /// Everything between the last recorded frame and `first` is accounted for.
     fn follows(&self, first: u16) -> bool {
-        let Some(taken) = self.taken else {
+        let Some(taken) = self.accepted.back() else {
             return false;
         };
         let missing = first.wrapping_sub(taken.last).wrapping_sub(1);
@@ -263,8 +274,8 @@ impl VideoTap {
     /// and report that one as damaged. If the frame is in the recording and
     /// every packet of the second unit is one of its packets, nothing is missing.
     pub(crate) fn damaged(&mut self, ts: u32, span: Option<(u16, u16)>, cause: Cut) {
-        if let (Some(taken), Some((first, last))) = (self.taken, span)
-            && taken.holds(&Unit { ts, first, last })
+        if let Some((first, last)) = span
+            && self.recorded(&Unit { ts, first, last })
         {
             if self.feed.0.state.load(Acquire) == WRITING {
                 self.feed.0.stats.replayed();
@@ -291,7 +302,7 @@ impl VideoTap {
             return false;
         }
         let unit = Unit { ts, first, last };
-        if state == WRITING && self.taken.is_some_and(|taken| taken.holds(&unit)) {
+        if state == WRITING && self.recorded(&unit) {
             // The same frame, rebuilt whole from copies. Writing it twice would
             // predict it from itself.
             self.feed.0.stats.replayed();
@@ -322,7 +333,11 @@ impl VideoTap {
                 }
                 return false;
             }
-            self.taken = Some(unit);
+            if state == ARMED {
+                self.accepted.clear();
+                self.cut_at = None;
+            }
+            self.remember(unit);
             // An IDR repairs what was lost before it, not a newer loss.
             if self.broken.is_some_and(|lost| !newer(lost, ts)) {
                 self.broken = None;
@@ -340,7 +355,7 @@ impl VideoTap {
                 .ok();
         } else if state == WRITING && self.broken.is_none() && !key {
             if self.feed.offer(Track::Video(None), ts, data) {
-                self.taken = Some(unit);
+                self.remember(unit);
             } else {
                 self.broken = Some(ts);
             }
@@ -892,7 +907,8 @@ mod tests {
             (ts, Some((1, 65_534)), false), // all the way around
             (ts, None, false),              // discarded: nothing to prove it with
             (ts + 1, Some((65_534, 1)), false),
-            (ts - 1500, Some((65_530, 65_533)), false), // the frame before the last
+            (ts - 1500, Some((65_530, 65_533)), true), // previous accepted frame
+            (ts - 1500, Some((65_530, 65_534)), false), // extends outside it
         ] {
             let (rec, mut tap, port) = writing(8, ts);
             tap.damaged(at, span, Cut::Tail);
@@ -902,6 +918,23 @@ mod tests {
             assert_eq!((row.replayed, row.skipped), (u64::from(copy), u64::from(!copy)));
             assert_eq!(row.cuts, [u64::from(!copy), 0, 0, 0, 0]);
         }
+    }
+    #[test]
+    fn delayed_copies_do_not_cut_the_clip_or_append_old_frames() {
+        let (rec, mut tap, port) = writing(100, 3000);
+        for n in 2..=31u16 {
+            tap.video(1500 * (n as u32 + 1), (n, n), false, None, P);
+        }
+        tap.damaged(1500, Some((65_530, 65_532)), Cut::Start);
+        tap.video(3000, (65_534, 1), false, None, P);
+        tap.video(49_500, (32, 32), false, None, P);
+        assert_eq!(port.frames().len(), 31);
+        let row = rec.feed.take_stats();
+        assert_eq!((row.replayed, row.skipped, row.cuts), (2, 0, [0; 5]));
+        // Once evicted, no longer make any assumption about these packets.
+        tap.damaged(1500, Some((65_530, 65_532)), Cut::Start);
+        tap.video(51_000, (33, 33), false, None, P);
+        assert!(port.frames().is_empty());
     }
     #[test]
     fn a_copy_never_closes_or_hides_a_cut() {

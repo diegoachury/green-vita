@@ -102,6 +102,17 @@ fn photo(item: &Item, detail: bool, state: &Shared) -> Result<()> {
     Ok(())
 }
 fn video(item: &Item, detail: bool, play: bool, state: &Shared) -> Result<()> {
+    // The live decoder is idle while browsing. Use its core for playback too.
+    #[cfg(target_os = "vita")]
+    if play {
+        // SAFETY: change only this worker's affinity. Failure leaves the default.
+        unsafe {
+            vitasdk_sys::sceKernelChangeThreadCpuAffinityMask(
+                vitasdk_sys::sceKernelGetThreadId(),
+                vitasdk_sys::SCE_KERNEL_CPU_MASK_USER_2 as i32,
+            );
+        }
+    }
     let mut f = item.open()?;
     let duration = super::mkv::duration_hint(&mut f, item.bytes);
     state.out.lock().unwrap().duration = duration;
@@ -113,7 +124,8 @@ fn video(item: &Item, detail: bool, play: bool, state: &Shared) -> Result<()> {
         None
     };
     let mut shown = false;
-    let mut last_image = 0;
+    let mut stats = PlaybackStats::default();
+    let mut last_image = None;
     let mut packets = 0;
     while !state.stop.load(Acquire) {
         let Some(packet) = r.packet()? else { break };
@@ -125,23 +137,28 @@ fn video(item: &Item, detail: bool, play: bool, state: &Shared) -> Result<()> {
         }
         match packet {
             Packet::Video(_, data) => {
-                if !decoder.feed(&data)? {
+                stats.video += 1;
+                let start = std::time::Instant::now();
+                let picture = decoder.feed(&data)?;
+                stats.decode_us += start.elapsed().as_micros();
+                if !picture {
                     continue;
                 }
                 // Keep decoder references intact. Limit CPU readback and UI uploads to 30 Hz.
-                if shown
-                    && (ms < last_image + 32
-                        || state.playback.elapsed().as_millis() > ms as u128 + 160
-                            && ms < last_image + 250)
-                {
+                if !super::playback::display_due(last_image, ms, state.playback.elapsed()) {
                     continue;
                 }
                 let (w, h) = if detail { (480, 272) } else { (224, 126) };
-                let im = egui::ColorImage::from_rgba_unmultiplied([w, h], &decoder.pixels(w, h));
+                // Decoder outputs opaque RGBA. No alpha conversion required.
+                let start = std::time::Instant::now();
+                let im = egui::ColorImage::from_rgba_premultiplied([w, h], &decoder.pixels(w, h));
                 let mut out = state.out.lock().unwrap();
+                stats.copy_us += start.elapsed().as_micros();
+                stats.copied += 1;
+                stats.replaced += u64::from(out.image.is_some());
                 out.image = Some(im);
                 out.ms = out.ms.max(ms);
-                last_image = ms;
+                last_image = Some(ms);
                 shown = true;
                 if !play {
                     break;
@@ -161,6 +178,30 @@ fn video(item: &Item, detail: bool, play: bool, state: &Shared) -> Result<()> {
             }
         }
     }
+    #[cfg(target_os = "vita")]
+    if play && crate::streaming::video::metrics::log_enabled() && !state.stop.load(Acquire) {
+        let _ = std::fs::write(
+            crate::identity::data_path!("/gallery-playback.txt"),
+            format!(
+                "video={} copied={} replaced={} decode_us={} copy_us={} active_ms={}\n",
+                stats.video,
+                stats.copied,
+                stats.replaced,
+                stats.decode_us,
+                stats.copy_us,
+                state.playback.elapsed().as_millis()
+            ),
+        );
+    }
     ensure!(shown);
     Ok(())
+}
+
+#[derive(Default)]
+struct PlaybackStats {
+    video: u64,
+    copied: u64,
+    replaced: u64,
+    decode_us: u128,
+    copy_us: u128,
 }

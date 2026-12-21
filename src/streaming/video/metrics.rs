@@ -269,7 +269,7 @@ pub(crate) fn enable_validation_csv(enabled: bool) {
     VALIDATION_CSV.store(enabled, Ordering::Relaxed);
 }
 
-fn log_enabled() -> bool {
+pub(crate) fn log_enabled() -> bool {
     crate::identity::DIAGNOSTICS || VALIDATION_CSV.load(Ordering::Relaxed)
 }
 

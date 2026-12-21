@@ -81,10 +81,39 @@ impl Playback {
     }
 }
 
+/// Never discard compressed dependencies. Pace only costly display copies.
+/// Behind schedule, skip intermediate pictures but keep moving at 15 Hz
+/// on a 60 Hz source. Use media time so pausing does not change the cadence.
+pub(super) fn display_due(last: Option<u64>, pts: u64, elapsed: Duration) -> bool {
+    let interval = if elapsed.as_millis() > pts as u128 + 160 {
+        65
+    } else {
+        32
+    };
+    last.is_none_or(|prev| pts >= prev.saturating_add(interval))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn slow_display_keeps_moving_and_recovers_normal_cadence() {
+        let mut last = None;
+        for (second, late, target) in [(0, 0, 30), (1, 300, 15), (2, 0, 30)] {
+            let mut count = 0;
+            for i in 0..60 {
+                let pts = 1000 * second + (i * 1000) / 60;
+                if display_due(last, pts, Duration::from_millis(pts + late)) {
+                    last = Some(pts);
+                    count += 1;
+                }
+            }
+            assert_eq!(count, target);
+        }
+        assert!(display_due(last, 6000, Duration::from_secs(6)));
+    }
 
     #[test]
     fn repeated_pause_and_resume_preserve_elapsed_time() {

@@ -5,9 +5,11 @@ use super::{
     memory::CdramBlock,
 };
 use anyhow::Result;
-const W: usize = 960;
-const H: usize = 544;
-const BYTES: u32 = (W * H * 4) as u32;
+const W: usize = 480;
+const H: usize = 272;
+// Keep the old allocation as a guard. The AVC scaler writes the gallery
+// texture size directly instead of making the CPU subsample uncached CDRAM.
+const BYTES: u32 = 960 * 544 * 4;
 pub(crate) struct LocalDecoder {
     decoder: HwVideoDecoder,
     output: CdramBlock,
@@ -41,8 +43,11 @@ impl LocalDecoder {
     }
     pub fn pixels(&self, width: usize, height: usize) -> Vec<u8> {
         // SAFETY: called only after Picture, on the decoder thread, before the next
-        // decode. The hardware target is a dedicated 960x544 RGBA allocation.
+        // decode. The hardware target is a dedicated RGBA allocation with a pitch of W pixels.
         let src = unsafe { std::slice::from_raw_parts(self.output.ptr.cast::<[u8; 4]>(), W * H) };
+        if (width, height) == (W, H) {
+            return src.as_flattened().to_vec();
+        }
         let mut out = Vec::with_capacity(width * height * 4);
         for y in 0..height {
             let row = &src[(y * H / height) * W..];
