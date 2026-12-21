@@ -16,7 +16,7 @@ pub(crate) struct LocalDecoder {
 }
 impl LocalDecoder {
     pub fn new() -> Result<Self> {
-        let decoder = HwVideoDecoder::new(DecoderConfig {
+        let decoder = HwVideoDecoder::for_gallery(DecoderConfig {
             decode_width: 1280,
             decode_height: 720,
             output_width: W as u32,
@@ -46,7 +46,22 @@ impl LocalDecoder {
         // decode. The hardware target is a dedicated RGBA allocation with a pitch of W pixels.
         let src = unsafe { std::slice::from_raw_parts(self.output.ptr.cast::<[u8; 4]>(), W * H) };
         if (width, height) == (W, H) {
-            return src.as_flattened().to_vec();
+            let bytes = src.as_flattened();
+            let mut out = vec![0u8; bytes.len()];
+            // SAFETY: the source is the completed CDRAM surface and the
+            // destination is private, non-overlapping and equally sized.
+            // This call is synchronous. No pointers survive this method.
+            let rc = unsafe {
+                vitasdk_sys::sceDmacMemcpy(
+                    out.as_mut_ptr().cast(),
+                    bytes.as_ptr().cast(),
+                    bytes.len() as u32,
+                )
+            };
+            if rc < 0 {
+                out.copy_from_slice(bytes);
+            }
+            return out;
         }
         let mut out = Vec::with_capacity(width * height * 4);
         for y in 0..height {
